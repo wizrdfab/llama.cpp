@@ -1186,8 +1186,8 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     // the same with rows so wide that a backend may have to split them, and with a few row lengths and counts
     for (ggml_type type : { GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0 }) {
         for (int n = 2; n <= 4; ++n) {
-            test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, 10752, n, 200, { 1, 1 }, { 1, 1 }));
-            test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32,   256, n,  70, { 1, 1 }, { 1, 1 }));
+            test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, 200, n, 10752, { 1, 1 }, { 1, 1 }));
+            test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32,  70, n,   256, { 1, 1 }, { 1, 1 }));
         }
     }
 
