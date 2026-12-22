@@ -690,7 +690,7 @@ static bool htp_kparams_solve_hmx_mm(
             m_for_solver_padded = hex_round_up(std::max(m_for_solver, 32), 32);
         }
     }
-    const bool pipeline       = is_matmul_id ? false : htp_mm_hmx_pipeline(m_for_solver);
+    bool       pipeline       = is_matmul_id ? false : htp_mm_hmx_pipeline(m_for_solver);
     const bool is_batched_val = is_matmul_id ? false : is_batched;
     const int  group_size     = (ne02 > 0 ? ne12 / ne02 : 1);
 
@@ -719,7 +719,15 @@ static bool htp_kparams_solve_hmx_mm(
         }
         const uint32_t cost_m = is_matmul_id ? (uint32_t) m_id_rows : (uint32_t) m_for_solver;
         if (!htp_mm_hmx_solve_2d_params(wtype, ne00_padded, m_id_rows, ne01_padded, m_for_solver_padded, cost_m, n_threads, pipeline, is_matmul_id, aligned_tile_size, src2_size, vtcm_budget, &m_chunk, &n_chunk, &act_threads_selected, &vtcm_size)) {
-            return false;
+            // Integer HMX (Q4_0 on SoCs without FP16 HMX) plans its own VTCM and splits K itself, so the FP16
+            // double-buffered estimate above does not apply to it. With 2 MB VTCM (e.g. SM6650) that estimate rejects
+            // wide-K matmuls (ffn_down, K=9216) and they fall back to HVX; retry without the pipeline buffers.
+            const bool int_hmx = !htp_session_hmx_fp16(sess) && wtype == GGML_TYPE_Q4_0 && !is_matmul_id;
+            if (!int_hmx || !pipeline ||
+                !htp_mm_hmx_solve_2d_params(wtype, ne00_padded, m_id_rows, ne01_padded, m_for_solver_padded, cost_m, n_threads, false, is_matmul_id, aligned_tile_size, src2_size, vtcm_budget, &m_chunk, &n_chunk, &act_threads_selected, &vtcm_size)) {
+                return false;
+            }
+            pipeline = false;
         }
     }
 
