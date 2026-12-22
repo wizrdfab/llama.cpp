@@ -21,10 +21,10 @@ jobs:
         run: |
           cp docs/backend/snapdragon/CMakeUserPresets.json .
           cmake --preset arm64-android-snapdragon-release -B build -DLLAMA_BUILD_UI=OFF
-          cmake --build build -j $(nproc)
-          cmake --install build --prefix pkg-snapdragon/llama.cpp
-          cp build/bin/test-backend-ops pkg-snapdragon/llama.cpp/bin/
+          cmake --build build -j $(nproc) --target htp-v73 test-backend-ops
+          mkdir -p out && find build -name libggml-htp-v73.so | head -1 | xargs -I{} cp {} out/ && cp build/bin/test-backend-ops out/
+          ls -la out
       - uses: actions/upload-artifact@v6
         with:
-          name: llama-cpp-android-arm64-snapdragon
-          path: pkg-snapdragon/llama.cpp
+          name: npu-v73
+          path: out

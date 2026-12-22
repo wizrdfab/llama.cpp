@@ -1183,6 +1183,13 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q6_K, GGML_TYPE_F32,  2560, n,  9216, { 1, 1 }, { 1, 1 }));
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32,  2000, n,  4096, { 1, 1 }, { 1, 1 }));
     }
+    // the same with rows so wide that a backend may have to split them, and with a few row lengths and counts
+    for (ggml_type type : { GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0 }) {
+        for (int n = 2; n <= 4; ++n) {
+            test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, 10752, n, 200, { 1, 1 }, { 1, 1 }));
+            test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32,   256, n,  70, { 1, 1 }, { 1, 1 }));
+        }
+    }
 
     // The SYCL backend picks between one and two output rows per subgroup by row count when there
     // are two destination columns (Q4_K_MMVQ_ROW_PAIR_MIN_NROWS in ggml-sycl/mmvq.cpp). Cover both

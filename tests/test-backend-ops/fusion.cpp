@@ -4667,6 +4667,8 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
         test_cases.emplace_back(new test_mul_mat_shared_src(GGML_TYPE_Q6_K, GGML_TYPE_Q6_K, 3072,  6144,  1024, n));
         test_cases.emplace_back(new test_mul_mat_shared_src(GGML_TYPE_Q6_K, GGML_TYPE_Q6_K, 2560,  9216,  9216, n));
         test_cases.emplace_back(new test_mul_mat_shared_src(GGML_TYPE_Q4_0, GGML_TYPE_Q8_0, 2560,  2560,   512, n));
+        test_cases.emplace_back(new test_mul_mat_shared_src(GGML_TYPE_Q6_K, GGML_TYPE_Q8_0, 2560,  1024,   512, n));
+        test_cases.emplace_back(new test_mul_mat_shared_src(GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, 2560,  1024,   512, n));
     }
     for (const char * mode : {"scatter", "double_store", "empty_concat", "reshape_rms", "concat_rms", "inplace_branch",
                               "inplace_reader", "empty_view_concat", "matvec_cpy_misaligned", "matvec_id_cpy_misaligned",
