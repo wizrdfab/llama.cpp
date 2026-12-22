@@ -41,6 +41,12 @@ struct htp_mm_context {
          const void * restrict vy0, const void * restrict vy1, uint32_t valid_rows,
          const void * restrict sz0, const void * restrict sz1, hvx_tiled_store_row_fn_t store_row);
 
+    // optional, 4 rows with one unpacking of the weights
+    void (*vec_dot_32x4)(const uint32_t n, void * restrict s[4],
+         const void * restrict vx,
+         const void * restrict vy[4], uint32_t valid_rows,
+         const void * restrict sz, hvx_tiled_store_row_fn_t store_row);
+
     void (*vec_dot_32x1_nx[HTP_OP_MAX_OUTPUTS])(const uint32_t n, void * restrict s,
          const void * restrict vx,
          const void * restrict vy, uint32_t valid_rows,
@@ -50,6 +56,11 @@ struct htp_mm_context {
          const void * restrict vx,
          const void * restrict vy0, const void * restrict vy1, uint32_t valid_rows,
          const void * restrict sz0, const void * restrict sz1, hvx_tiled_store_row_fn_t store_row);
+
+    void (*vec_dot_32x4_nx[HTP_OP_MAX_OUTPUTS])(const uint32_t n, void * restrict s[4],
+         const void * restrict vx,
+         const void * restrict vy[4], uint32_t valid_rows,
+         const void * restrict sz, hvx_tiled_store_row_fn_t store_row);
 
     hvx_tiled_store_row_fn_t store_row;
     hvx_flat_store_1x1_fn_t  flat_store_1x1;
@@ -126,6 +137,9 @@ typedef void (*hvx_mm_vec_dot_32x2_fn_t)(const uint32_t n, void * restrict s0, v
     const void * restrict vy0, const void * restrict vy1, uint32_t valid_rows,
     const void * restrict sz0, const void * restrict sz1, hvx_tiled_store_row_fn_t store_row);
 
+typedef void (*hvx_mm_vec_dot_32x4_fn_t)(const uint32_t n, void * restrict s[4], const void * restrict vx,
+    const void * restrict vy[4], uint32_t valid_rows, const void * restrict sz, hvx_tiled_store_row_fn_t store_row);
+
 struct hvx_mm_stream {
     dma_addr_t      weight;         // first weight tile-row in DDR
     uint8_t *       vtcm_weight;    // n_prefetch weight tile-rows
@@ -147,6 +161,7 @@ struct hvx_mm_stream {
     size_t          vtcm_dst_size;
     hvx_mm_vec_dot_32x1_fn_t vec_dot_32x1;
     hvx_mm_vec_dot_32x2_fn_t vec_dot_32x2;
+    hvx_mm_vec_dot_32x4_fn_t vec_dot_32x4;   // NULL if the weight type has none
     hvx_tiled_store_row_fn_t store_row;
 };
 
@@ -182,6 +197,13 @@ static void hvx_mm_stream_2d_tiled(dma_queue * dma_q, struct htp_thread_trace * 
 
         htp_trace_event_start(tr, HTP_TRACE_EVT_HVX_COMP, ct);
         uint32_t r = 0;
+        for (; m->vec_dot_32x4 && r + 3 < m->n_rows; r += 4) {
+            void * rows_out[4] = { out + (size_t) (r + 0) * 128, out + (size_t) (r + 1) * 128,
+                                   out + (size_t) (r + 2) * 128, out + (size_t) (r + 3) * 128 };
+            const void * rows_act[4] = { m->act + (r + 0) * m->act_stride, m->act + (r + 1) * m->act_stride,
+                                         m->act + (r + 2) * m->act_stride, m->act + (r + 3) * m->act_stride };
+            m->vec_dot_32x4(m->ne10, rows_out, w_tile, rows_act, valid_rows, w_scale_ptr, m->store_row);
+        }
         for (; r + 1 < m->n_rows; r += 2) {
             m->vec_dot_32x2(m->ne10, out + (size_t) (r + 0) * 128, out + (size_t) (r + 1) * 128, w_tile,
                             m->act + (r + 0) * m->act_stride, m->act + (r + 1) * m->act_stride,
@@ -266,6 +288,7 @@ static void hvx_mm_2d_tiled(const htp_thread_t * th, unsigned int nth, unsigned 
             .vtcm_dst_size     = mmctx->vtcm_dst_size_per_hvx,
             .vec_dot_32x1      = mmctx->vec_dot_32x1,
             .vec_dot_32x2      = mmctx->vec_dot_32x2,
+            .vec_dot_32x4      = mmctx->vec_dot_32x4,
             .store_row         = mmctx->store_row,
         };
         hvx_mm_stream_2d_tiled(dma_q, tr, &m, ct_start, ct_end);
@@ -527,6 +550,7 @@ static void hvx_mm_nx_2d_tiled(const htp_thread_t * th, unsigned int nth, unsign
                 .vtcm_dst_size     = mmctx->vtcm_dst_size_per_hvx,
                 .vec_dot_32x1      = mmctx->vec_dot_32x1_nx[widx],
                 .vec_dot_32x2      = mmctx->vec_dot_32x2_nx[widx],
+                .vec_dot_32x4      = mmctx->vec_dot_32x4_nx[widx],
                 .store_row         = store_row,
             };
             hvx_mm_stream_2d_tiled(dma_q, tr, &m, ct_start, ct_end);
@@ -1848,6 +1872,7 @@ static void hvx_mm_id_nx_tiled(const htp_thread_t * th, unsigned int nth, unsign
 
 static int hvx_mm_init_tiled_vec_dot(struct htp_mm_context * mmctx, enum htp_data_type type, uint32_t ne00) {
     const bool packed = htp_mm_hvx_use_packed_tiles(type, ne00);
+    mmctx->vec_dot_32x4 = NULL;
     switch (type) {
         case HTP_TYPE_Q4_0:
             mmctx->type         = "q4_0_tiled-f32";
@@ -1859,6 +1884,7 @@ static int hvx_mm_init_tiled_vec_dot(struct htp_mm_context * mmctx, enum htp_dat
             mmctx->type         = "q4_1_tiled-f32";
             mmctx->vec_dot_32x1 = tiled_vec_dot_q4_1_32x1;
             mmctx->vec_dot_32x2 = tiled_vec_dot_q4_1_32x2;
+            mmctx->vec_dot_32x4 = tiled_vec_dot_q4_1_32x4;
             return 0;
         case HTP_TYPE_Q8_0:
             mmctx->type         = "q8_0_tiled-f32";
@@ -1875,11 +1901,13 @@ static int hvx_mm_init_tiled_vec_dot(struct htp_mm_context * mmctx, enum htp_dat
             mmctx->type         = "q5_k_tiled-f32";
             mmctx->vec_dot_32x1 = tiled_vec_dot_q5_k_32x1;
             mmctx->vec_dot_32x2 = tiled_vec_dot_q5_k_32x2;
+            mmctx->vec_dot_32x4 = tiled_vec_dot_q5_k_32x4;
             return 0;
         case HTP_TYPE_Q6_K:
             mmctx->type         = "q6_k_tiled-f32";
             mmctx->vec_dot_32x1 = tiled_vec_dot_q6_k_32x1;
             mmctx->vec_dot_32x2 = tiled_vec_dot_q6_k_32x2;
+            mmctx->vec_dot_32x4 = tiled_vec_dot_q6_k_32x4;
             return 0;
         case HTP_TYPE_Q3_K:
             mmctx->type         = "q3_k_tiled-f32";
@@ -2579,6 +2607,7 @@ int hvx_mm_matmul_nx(struct htp_ops_context * octx) {
         }
         mmctx->vec_dot_32x1_nx[p] = mmctx->vec_dot_32x1;
         mmctx->vec_dot_32x2_nx[p] = mmctx->vec_dot_32x2;
+        mmctx->vec_dot_32x4_nx[p] = mmctx->vec_dot_32x4;
     }
 
     const uint32_t qk = HTP_MM_ACT_BLOCK_K;
