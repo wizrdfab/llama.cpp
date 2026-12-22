@@ -1,0 +1,40 @@
+name: NPU build (android snapdragon)
+
+# Copy of upstream's android-ndk-snapdragon job (build-and-test-snapdragon.yml),
+# plus the "Git safe directory" step from upstream's release.yml, and the web UI off.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-ndk-snapdragon:
+    runs-on: ubuntu-24.04
+    container:
+      image: 'ghcr.io/snapdragon-toolchain/arm64-android:v0.8'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          lfs: false
+
+      - name: Git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build Llama.CPP for Snapdragon Android
+        run: |
+          cp docs/backend/snapdragon/CMakeUserPresets.json .
+          cmake --preset arm64-android-snapdragon-release -B build -DLLAMA_BUILD_UI=OFF
+          cmake --build build -j $(nproc)
+          cmake --install build --prefix pkg-snapdragon/llama.cpp
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: llama-cpp-android-arm64-snapdragon
+          path: pkg-snapdragon/llama.cpp
