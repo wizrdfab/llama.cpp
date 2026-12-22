@@ -117,6 +117,95 @@ struct htp_mm_context {
     uint32_t vtcm_dst_size_per_hvx;
 };
 
+// Rows a short matmul may have for the streaming path below (at least two output slots must fit the per-HVX stage).
+#define HVX_MM_STREAM_MAX_NROWS 16
+
+typedef void (*hvx_mm_vec_dot_32x1_fn_t)(const uint32_t n, void * restrict s, const void * restrict vx,
+    const void * restrict vy, uint32_t valid_rows, const void * restrict sz, hvx_tiled_store_row_fn_t store_row);
+typedef void (*hvx_mm_vec_dot_32x2_fn_t)(const uint32_t n, void * restrict s0, void * restrict s1, const void * restrict vx,
+    const void * restrict vy0, const void * restrict vy1, uint32_t valid_rows,
+    const void * restrict sz0, const void * restrict sz1, hvx_tiled_store_row_fn_t store_row);
+
+struct hvx_mm_stream {
+    dma_addr_t      weight;         // first weight tile-row in DDR
+    uint8_t *       vtcm_weight;    // n_prefetch weight tile-rows
+    uint32_t        n_prefetch;
+    uint32_t        n_k_tiles;
+    uint32_t        tile_size;
+    uint32_t        aligned_tile_size;
+    const float *   scale;
+    uint32_t        scale_ct_stride;
+    const uint8_t * act;            // quantized activation rows in VTCM
+    size_t          act_stride;
+    uint32_t        n_rows;
+    uint32_t        ne10;
+    dma_addr_t      dst;            // output position of (first row, column 0) in DDR
+    size_t          dst_row_size;
+    uint32_t        dst_elem_size;
+    uint32_t        ne0;
+    uint8_t *       vtcm_dst;
+    size_t          vtcm_dst_size;
+    hvx_mm_vec_dot_32x1_fn_t vec_dot_32x1;
+    hvx_mm_vec_dot_32x2_fn_t vec_dot_32x2;
+    hvx_tiled_store_row_fn_t store_row;
+};
+
+// Matmul with a few activation rows (speculative verification): the next weight tile-rows are fetched and the finished
+// output is written back while HVX works on the current tile-row, like the single-row path does.
+// The DMA queue is FIFO. The output of tile-row ct is pushed right before the weights of tile-row ct + n_ring, so popping
+// it there also tells that its VTCM slot is free again.
+static void hvx_mm_stream_2d_tiled(dma_queue * dma_q, struct htp_thread_trace * tr, const struct hvx_mm_stream * m,
+                                   uint32_t ct_start, uint32_t ct_end) {
+    const size_t   weight_stride = (size_t) m->n_k_tiles * m->tile_size;
+    const size_t   weight_slot   = (size_t) m->n_k_tiles * m->aligned_tile_size;
+    const size_t   dst_slot      = (size_t) m->n_rows * 128;
+    const uint32_t n_ring        = MIN(m->n_prefetch, (uint32_t) (m->vtcm_dst_size / dst_slot));
+    assert(n_ring >= 2);
+
+    uint32_t push_ct = ct_start;
+    for (uint32_t d = 0; d < n_ring && push_ct < ct_end; d++, push_ct++) {
+        dma_queue_push(dma_q, dma_make_data(m->vtcm_weight + d * weight_slot, m->weight + (dma_addr_t) push_ct * weight_stride),
+                       m->aligned_tile_size, m->tile_size, m->tile_size, m->n_k_tiles);
+    }
+
+    uint32_t slot = 0;
+    for (uint32_t ct = ct_start; ct < ct_end; ct++) {
+        if (ct - ct_start >= n_ring) {
+            dma_queue_pop(dma_q); // output of tile-row ct - n_ring
+        }
+        const uint8_t * w_tile = (void *) dma_queue_pop(dma_q).dst;
+        const float * w_scale_ptr = m->scale ? (m->scale + (size_t) ct * m->scale_ct_stride) : NULL;
+        uint8_t * out = m->vtcm_dst + slot * dst_slot;
+
+        int valid_rows = (int) m->ne0 - (int) (ct * 32);
+        valid_rows = MIN(32, MAX(0, valid_rows));
+
+        htp_trace_event_start(tr, HTP_TRACE_EVT_HVX_COMP, ct);
+        uint32_t r = 0;
+        for (; r + 1 < m->n_rows; r += 2) {
+            m->vec_dot_32x2(m->ne10, out + (size_t) (r + 0) * 128, out + (size_t) (r + 1) * 128, w_tile,
+                            m->act + (r + 0) * m->act_stride, m->act + (r + 1) * m->act_stride,
+                            valid_rows, w_scale_ptr, w_scale_ptr, m->store_row);
+        }
+        for (; r < m->n_rows; ++r) {
+            m->vec_dot_32x1(m->ne10, out + (size_t) r * 128, w_tile, m->act + r * m->act_stride,
+                            valid_rows, w_scale_ptr, m->store_row);
+        }
+        htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_COMP, ct);
+
+        dma_queue_push(dma_q, dma_make_data(m->dst + (dma_addr_t) ct * 32 * m->dst_elem_size, out),
+                       m->dst_row_size, 128, (size_t) valid_rows * m->dst_elem_size, m->n_rows);
+        if (push_ct < ct_end) {
+            dma_queue_push(dma_q, dma_make_data(w_tile, m->weight + (dma_addr_t) push_ct * weight_stride),
+                           m->aligned_tile_size, m->tile_size, m->tile_size, m->n_k_tiles);
+            push_ct++;
+        }
+        slot = (slot + 1 == n_ring) ? 0 : slot + 1;
+    }
+
+    dma_queue_flush(dma_q);
+}
+
 static void hvx_mm_2d_tiled(const htp_thread_t * th, unsigned int nth, unsigned int ith, void * data) {
     htp_matmul_preamble;
 
@@ -131,7 +220,6 @@ static void hvx_mm_2d_tiled(const htp_thread_t * th, unsigned int nth, unsigned 
     const struct htp_mm_kernel_params * kparams = (const struct htp_mm_kernel_params *) octx->kernel_params;
     const uint32_t n_prefetch = kparams->n_prefetch;
     assert(n_prefetch >= 2 && n_prefetch <= HTP_MM_MAX_PREFETCH && (n_prefetch & (n_prefetch - 1)) == 0);
-    (void) n_prefetch;
 
     const size_t dst_row_size  = nb1;
     const size_t act_stride = mmctx->vtcm_act_stride;
@@ -153,6 +241,34 @@ static void hvx_mm_2d_tiled(const htp_thread_t * th, unsigned int nth, unsigned 
     uint32_t ct_end   = (src0_end_row + 31) / 32;
 
     if (src0_start_row >= src0_end_row) {
+        return;
+    }
+
+    if (act_nrows <= HVX_MM_STREAM_MAX_NROWS) {
+        const struct hvx_mm_stream m = {
+            .weight            = src0_row,
+            .vtcm_weight       = vtcm_src0_ptr,
+            .n_prefetch        = n_prefetch,
+            .n_k_tiles         = n_k_tiles_w,
+            .tile_size         = tile_size,
+            .aligned_tile_size = aligned_tile_size,
+            .scale             = mmctx->vtcm_scale,
+            .scale_ct_stride   = mmctx->scale_ct_stride,
+            .act               = act_data,
+            .act_stride        = act_stride,
+            .n_rows            = act_nrows,
+            .ne10              = ne10,
+            .dst               = dst->data + (dma_addr_t) cur_m_start * dst_row_size,
+            .dst_row_size      = dst_row_size,
+            .dst_elem_size     = dst_elem_size,
+            .ne0               = ne0,
+            .vtcm_dst          = vtcm_dst_ptr,
+            .vtcm_dst_size     = mmctx->vtcm_dst_size_per_hvx,
+            .vec_dot_32x1      = mmctx->vec_dot_32x1,
+            .vec_dot_32x2      = mmctx->vec_dot_32x2,
+            .store_row         = mmctx->store_row,
+        };
+        hvx_mm_stream_2d_tiled(dma_q, tr, &m, ct_start, ct_end);
         return;
     }
 
@@ -389,6 +505,31 @@ static void hvx_mm_nx_2d_tiled(const htp_thread_t * th, unsigned int nth, unsign
             }
             const size_t copy_bytes = (size_t) (MIN(end_row, dst->ne[0]) - start_row) * dst_elem_size;
             dma_sync_write(dma_q, dst->data + (size_t) start_row * dst_elem_size, vtcm_dst_ptr, copy_bytes);
+        } else if (act_nrows <= HVX_MM_STREAM_MAX_NROWS) {
+            const struct hvx_mm_stream m = {
+                .weight            = src_w_row,
+                .vtcm_weight       = vtcm_weight_ptr,
+                .n_prefetch        = n_prefetch,
+                .n_k_tiles         = n_k_tiles_w,
+                .tile_size         = tile_size,
+                .aligned_tile_size = aligned_tile_size,
+                .scale             = w_scale_base,
+                .scale_ct_stride   = w_scale_ct_stride,
+                .act               = act_data,
+                .act_stride        = act_stride,
+                .n_rows            = act_nrows,
+                .ne10              = ne10,
+                .dst               = dst->data,
+                .dst_row_size      = dst_row_size,
+                .dst_elem_size     = dst_elem_size,
+                .ne0               = dst->ne[0],
+                .vtcm_dst          = vtcm_dst_ptr,
+                .vtcm_dst_size     = mmctx->vtcm_dst_size_per_hvx,
+                .vec_dot_32x1      = mmctx->vec_dot_32x1_nx[widx],
+                .vec_dot_32x2      = mmctx->vec_dot_32x2_nx[widx],
+                .store_row         = store_row,
+            };
+            hvx_mm_stream_2d_tiled(dma_q, tr, &m, ct_start, ct_end);
         } else {
             dma_queue_push(dma_q, dma_make_data(vtcm_weight_ptr, src_w_row + (dma_addr_t) ct_start * tile_row_stride),
                            aligned_tile_size, tile_size, tile_size, n_k_tiles_w);

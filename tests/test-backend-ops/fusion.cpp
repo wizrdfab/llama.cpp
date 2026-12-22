@@ -3593,6 +3593,55 @@ struct test_mul_mat_branches : public test_case {
     }
 };
 
+// Several weights applied to the same few activation rows (q/k/v, gate/up), which a backend may compute as one op.
+struct test_mul_mat_shared_src : public test_case {
+    const ggml_type type_a;
+    const ggml_type type_b;
+    const int64_t k;
+    const int64_t m0;
+    const int64_t m1;
+    const int64_t n;
+    std::vector<ggml_tensor *> outputs;
+
+    test_mul_mat_shared_src(ggml_type type_a, ggml_type type_b, int64_t k, int64_t m0, int64_t m1, int64_t n)
+        : type_a(type_a), type_b(type_b), k(k), m0(m0), m1(m1), n(n) {}
+
+    std::string vars() override { return VARS_TO_STR6(type_a, type_b, k, m0, m1, n); }
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "MUL_MAT_SHARED_SRC";
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    std::vector<ggml_tensor *> fusion_test_nodes() override { return outputs; }
+
+    double max_nmse_err() override { return 5e-4; }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        outputs.clear();
+        ggml_tensor * a0 = ggml_new_tensor_2d(ctx, type_a, k, m0);
+        ggml_tensor * a1 = ggml_new_tensor_2d(ctx, type_b, k, m1);
+        ggml_tensor * b  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, n);
+        ggml_set_name(a0, "a0");
+        ggml_set_name(a1, "a1");
+        ggml_set_name(b,  "b");
+        ggml_tensor * x0 = ggml_mul_mat(ctx, a0, b);
+        ggml_tensor * x1 = ggml_mul_mat(ctx, a1, b);
+        ggml_build_forward_expand(gf, x0);
+        ggml_build_forward_expand(gf, x1);
+        ggml_tensor * y0 = ggml_scale(ctx, x0, 0.5f);
+        ggml_tensor * y1 = ggml_scale(ctx, x1, 0.5f);
+        ggml_set_name(y0, "y0");
+        ggml_set_name(y1, "out");
+        ggml_build_forward_expand(gf, y0);
+        outputs.push_back(y0);
+        outputs.push_back(y1);
+        return y1;
+    }
+};
+
 // Graphs where fusing nodes would be wrong or tricky, mostly because outputs share memory with inputs
 // or with each other. A backend must give the same result as without fusion, or not fuse.
 struct test_epilogue_alias : public test_case {
@@ -4612,6 +4661,12 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
             test_cases.emplace_back(new test_mul_mat_branches(GGML_TYPE_F16, n, pattern));
             test_cases.emplace_back(new test_mul_mat_branches(GGML_TYPE_Q4_K, n, pattern));
         }
+    }
+    for (int64_t n = 1; n <= 5; ++n) {
+        test_cases.emplace_back(new test_mul_mat_shared_src(GGML_TYPE_Q4_K, GGML_TYPE_Q4_K, 3072, 10752, 10752, n));
+        test_cases.emplace_back(new test_mul_mat_shared_src(GGML_TYPE_Q6_K, GGML_TYPE_Q6_K, 3072,  6144,  1024, n));
+        test_cases.emplace_back(new test_mul_mat_shared_src(GGML_TYPE_Q6_K, GGML_TYPE_Q6_K, 2560,  9216,  9216, n));
+        test_cases.emplace_back(new test_mul_mat_shared_src(GGML_TYPE_Q4_0, GGML_TYPE_Q8_0, 2560,  2560,   512, n));
     }
     for (const char * mode : {"scatter", "double_store", "empty_concat", "reshape_rms", "concat_rms", "inplace_branch",
                               "inplace_reader", "empty_view_concat", "matvec_cpy_misaligned", "matvec_id_cpy_misaligned",
