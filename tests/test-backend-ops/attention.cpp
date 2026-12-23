@@ -498,6 +498,72 @@ struct test_flash_attn_ext_swa : public test_flash_attn_ext {
     }
 };
 
+// A few tokens over a Q8_0 KV cache as in decoding: heads of a KV cache cell next to each other, causal 0 / -inf mask, the cells
+// behind the last token and some in between not used. K follows the queries of its head, so that the weights differ a lot.
+struct test_flash_attn_ext_decode : public test_flash_attn_ext {
+    const int64_t n_used;
+
+    test_flash_attn_ext_decode(int64_t hs, int64_t nh, int64_t gqa, int64_t kv, int64_t n_used, int64_t nb)
+        : test_flash_attn_ext(hs, hs, nh, {gqa, 1}, kv, nb, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 2, 1, 3}),
+          n_used(n_used) {
+        GGML_ASSERT(nb <= n_used && n_used <= kv);
+    }
+
+    std::string vars() override {
+        return test_flash_attn_ext::vars() + "," + VARS_TO_STR1(n_used);
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        test_flash_attn_ext::initialize_tensors(ctx);
+        std::mt19937 rng(42);
+        std::normal_distribution<float> normal;
+
+        std::vector<float> dir(hsk*nh);
+        for (float & x : dir) {
+            x = normal(rng);
+        }
+        ggml_tensor * q = ggml_get_tensor(ctx, "q");
+        while (q->view_src) {
+            q = q->view_src;
+        }
+        std::vector<float> data_q(ggml_nelements(q)); // [hsk, heads, tokens]
+        for (size_t i = 0; i < data_q.size(); ++i) {
+            const int64_t head = (i/hsk) % (nh*nr23[0]);
+            data_q[i] = 1.5f*normal(rng) + 0.5f*dir[head/nr23[0]*hsk + i%hsk];
+        }
+        ggml_backend_tensor_set(q, data_q.data(), 0, ggml_nbytes(q));
+
+        for (const char * name : { "k", "v" }) {
+            ggml_tensor * t = ggml_get_tensor(ctx, name);
+            while (t->view_src) {
+                t = t->view_src;
+            }
+            const int64_t n_rows = ggml_nrows(t); // heads of cell 0, heads of cell 1, ..
+            std::vector<float>   row(hsk);
+            std::vector<uint8_t> data(ggml_nbytes(t));
+            for (int64_t ir = 0; ir < n_rows; ++ir) {
+                const float scale = name[0] == 'k' ? normal(rng) : 0.1f*std::exp(0.5f*normal(rng));
+                for (int64_t i = 0; i < hsk; ++i) {
+                    row[i] = name[0] == 'k' ? normal(rng) + scale*dir[ir%nh*hsk + i] : scale*normal(rng);
+                }
+                ggml_quantize_chunk(t->type, row.data(), data.data() + ir*ggml_row_size(t->type, hsk), 0, 1, hsk, nullptr);
+            }
+            ggml_backend_tensor_set(t, data.data(), 0, data.size());
+        }
+
+        ggml_tensor * m = ggml_get_tensor(ctx, "m");
+        std::vector<ggml_fp16_t> data_m(ggml_nelements(m), ggml_fp32_to_fp16(-INFINITY));
+        for (int64_t iq = 0; iq < nb; ++iq) {
+            for (int64_t ik = 0; ik <= n_used - nb + iq; ++ik) {
+                if (ik % 37 != 36 || ik >= n_used - nb) {
+                    data_m[iq*kv + ik] = ggml_fp32_to_fp16(0.0f);
+                }
+            }
+        }
+        ggml_backend_tensor_set(m, data_m.data(), 0, data_m.size()*sizeof(ggml_fp16_t));
+    }
+};
+
 // With one KV row, attention must return V for every query. Three queries exercise
 // tiled attention on RDNA3, which converts contiguous Q8_0 values to FP16.
 struct test_flash_attn_ext_q8_signed_values : public test_flash_attn_ext {
@@ -1624,6 +1690,17 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
     test_cases.emplace_back(new test_flash_attn_ext_q8_signed_values());
 
     // asymmetric head_dim (hsk != hsv) with one or both sides not 64-aligned
+    // a few tokens over a Q8_0 KV cache
+    for (int64_t nb = 1; nb <= 5; ++nb) {
+        test_cases.emplace_back(new test_flash_attn_ext_decode(128, 8, 6, 2048, 1883, nb));
+        test_cases.emplace_back(new test_flash_attn_ext_decode(256, 4, 4, 1024,  900, nb));
+        test_cases.emplace_back(new test_flash_attn_ext_decode(128, 8, 2,  300,  300, nb));
+        test_cases.emplace_back(new test_flash_attn_ext_decode(256, 1, 1,  256,   17, nb));
+    }
+    test_cases.emplace_back(new test_flash_attn_ext_decode(128, 8, 6, 12288, 12000, 4));
+    test_cases.emplace_back(new test_flash_attn_ext_decode(256, 4, 4, 16384, 16000, 4));
+    test_cases.emplace_back(new test_flash_attn_ext_decode(128, 3, 6,   64,     4, 4));
+
     test_cases.emplace_back(new test_flash_attn_ext(72, 64, 4, {1, 1}, 256, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
     test_cases.emplace_back(new test_flash_attn_ext(64, 72, 4, {1, 1}, 256, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
     test_cases.emplace_back(new test_flash_attn_ext(65, 67, 4, {1, 1}, 113, 75, true, true, 8.0f, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false, 0, 3));
@@ -2221,6 +2298,14 @@ void add_perf_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
     test_cases.emplace_back(new test_flash_attn_ext(64, 64, 8, {8, 1}, 7680, 512, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0));
     test_cases.emplace_back(new test_flash_attn_ext(64, 64, 8, {8, 1}, 7680,   1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0));
     test_cases.emplace_back(new test_flash_attn_ext(64, 64, 8, {8, 1}, 7680, 512, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0));
+
+    // a few tokens over a Q8_0 KV cache
+    for (int64_t kv : { 2048, 8192 }) {
+        for (int64_t nb : { 1, 2, 4 }) {
+            test_cases.emplace_back(new test_flash_attn_ext_decode(128, 8, 6, kv, kv - 100, nb));
+            test_cases.emplace_back(new test_flash_attn_ext_decode(256, 4, 4, kv, kv - 100, nb));
+        }
+    }
 
     // sparse decode at long context
     test_cases.emplace_back(new test_flash_attn_ext(512, 512, 1, { 8, 1}, 49152, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false,    0));

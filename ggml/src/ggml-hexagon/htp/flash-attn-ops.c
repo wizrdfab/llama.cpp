@@ -33,6 +33,7 @@
 #include "hmx-fa-fp16-kernels.h"
 #include "hmx-fa-w8a8-kernels.h"
 #include "hvx-fa-bias.h"
+#include "hvx-fa-few.h"
 
 // Must be multiple of 32
 #define FLASH_ATTN_BLOCK_SIZE (32 * 2)
@@ -6105,6 +6106,82 @@ int hmx_flash_attn_ext(struct htp_ops_context * octx) {
     return HTP_STATUS_OK;
 }
 
+static void fa_few_thread(const htp_thread_t * th, unsigned int nth, unsigned int ith, void * data) {
+    const struct fa_few_context * ctx = (const struct fa_few_context *) data;
+    struct htp_thread_trace * tr = th->trace;
+    for (uint32_t kh = ith; kh < ctx->k->ne[2]; kh += nth) {
+        htp_trace_event_start(tr, HTP_TRACE_EVT_HVX_FA_QK, (uint16_t) kh);
+        fa_few_kv_head(ctx, th->dma_q, ith, kh);
+        htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_FA_QK, (uint16_t) kh);
+    }
+}
+
+// 1..4 tokens over a Q8_0 KV cache, see hvx-fa-few.h. Returns false if the op needs one of the other paths.
+static bool flash_attn_ext_few(struct htp_ops_context * octx) {
+    const struct htp_fa_kernel_params * kparams = (const struct htp_fa_kernel_params *) octx->kernel_params;
+    const struct htp_tensor * q    = octx->src[0];
+    const struct htp_tensor * k    = octx->src[1];
+    const struct htp_tensor * v    = octx->src[2];
+    const struct htp_tensor * mask = octx->src[3];
+    const struct htp_tensor * dst  = octx->dst;
+
+    const uint32_t n_tokens = q->ne[1];
+    const uint32_t n_kv     = k->ne[1];
+    const uint32_t dk = k->ne[0], dv = v->ne[0];
+    if (n_tokens > 4 || octx->src[4] || kparams->max_bias != 0.0f || kparams->logit_softcap != 0.0f ||
+        (kparams->flags & HTP_FA_FLAG_INDEXED_BIAS) || octx->ctx->mdev.count > 1) {
+        return false;
+    }
+    if (k->type != HTP_TYPE_Q8_0 || v->type != HTP_TYPE_Q8_0 || (dk != 128 && dk != 256) || (dv != 128 && dv != 256)) {
+        return false;
+    }
+    if (q->ne[3] != 1 || k->ne[3] != 1 || v->ne[3] != 1 || v->ne[2] != k->ne[2] || q->ne[2] % k->ne[2] != 0) {
+        return false;
+    }
+    if (mask && (mask->type != HTP_TYPE_F16 || mask->ne[2] != 1 || mask->ne[3] != 1)) {
+        return false;
+    }
+    const uint32_t n_heads  = kparams->G;
+    const uint32_t n_blocks = (n_kv + FA_FEW_BLOCK - 1) / FA_FEW_BLOCK;
+    const uint32_t n64      = n_blocks * 2;
+    if (n_heads * n_tokens > FA_FEW_MAX_Q) {
+        return false;
+    }
+
+    const uint32_t n_hvx     = octx->ctx->n_hvx;
+    const size_t   mask_size = (size_t) n_tokens * n64 * 128;
+    struct fa_few_context ctx = {
+        .q = q, .k = k, .v = v, .dst = dst,
+        .n_tokens     = n_tokens,
+        .n_heads      = n_heads,
+        .n_blocks     = n_blocks,
+        .scale        = kparams->kernel_type == HTP_FA_KERNEL_HVX ? kparams->scale * EXP_LOG2E_F : kparams->scale,
+        .v_cap        = (const HVX_Vector *) octx->ctx->vtcm_base,
+        .vtcm         = octx->ctx->vtcm_base + mask_size,
+        .vtcm_per_hvx = fa_few_vtcm_size(dk, dv, n_heads * n_tokens, n_blocks),
+        .ddr          = (struct fa_few_ddr *) fa_get_ddr_spad(octx, sizeof(struct fa_few_ddr) * n_hvx),
+    };
+    if (!ctx.ddr || mask_size + ctx.vtcm_per_hvx * n_hvx > octx->ctx->vtcm_size) {
+        return false;
+    }
+
+    HVX_Vector * v_cap = (HVX_Vector *) octx->ctx->vtcm_base;
+    if (mask) {
+        dma_queue * dma_q = octx->ctx->dma[0];
+        dma_queue_push(dma_q, dma_make_data(v_cap, mask->data), n64 * 128, mask->nb[1], n_kv * sizeof(__fp16), n_tokens);
+        dma_queue_pop(dma_q);
+    } else {
+        for (uint32_t i = 0; i < n_tokens * n64; i++) {
+            v_cap[i] = Q6_V_vzero();
+        }
+    }
+    if (!fa_few_prep_mask(v_cap, n_tokens, n64, n_kv)) {
+        return false;
+    }
+    work_queue_run(octx->ctx->hvx_queue, fa_few_thread, &ctx, n_hvx);
+    return true;
+}
+
 int op_flash_attn_ext(struct htp_ops_context * octx) {
     const struct htp_tensor * q    = octx->src[0];
     const struct htp_tensor * k    = octx->src[1];
@@ -6115,6 +6192,10 @@ int op_flash_attn_ext(struct htp_ops_context * octx) {
 
     if (!htp_ops_context_set_n_hvx(octx, kparams->n_hvx)) {
         return HTP_STATUS_INVAL_PARAMS;
+    }
+
+    if (flash_attn_ext_few(octx)) {
+        return HTP_STATUS_OK;
     }
 
     if (kparams->kernel_type == HTP_FA_KERNEL_HMX_F16 || kparams->kernel_type == HTP_FA_KERNEL_HMX_W8A8) {
