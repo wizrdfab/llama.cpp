@@ -214,6 +214,7 @@ struct hmx_fa_layout_params {
     size_t Bc;
     size_t n_hvx;
     size_t n_heads;
+    int    overlap;              // HVX and HMX at the same time: 0 = with 2 or more HVX threads, 1 = with one too, -1 = never
     bool   pipeline;
     bool   has_mask;
     bool   mask_broadcast;
@@ -510,6 +511,10 @@ static inline size_t hvx_fa_compute_vtcm_usage(const struct hvx_fa_layout_params
 
 #define FA_MIN_KV_BLOCKS 3
 
+static inline bool hmx_fa_can_overlap(const struct hmx_fa_layout_params * p) {
+    return p->overlap == 0 ? p->n_hvx >= 2 : p->overlap > 0;
+}
+
 // Cost-based (Br, Bc) search for flash attention with pipeline constraint.
 static inline int hmx_fa_find_chunk_size(struct hmx_fa_layout_params * p,
                                          size_t qo_len,
@@ -522,7 +527,7 @@ static inline int hmx_fa_find_chunk_size(struct hmx_fa_layout_params * p,
     const size_t T            = HMX_FP16_TILE_N_ROWS;  // 32
     const size_t br_unit      = hmx_ceil_div(T, gqa_factor);
     const size_t bc_unit      = HMX_FP16_TILE_N_COLS * 2;  // 64
-    const bool   can_pipeline = (kv_len >= FA_MIN_KV_BLOCKS * bc_unit && n_hvx >= 2 && (!p->has_mask || p->mask_broadcast));
+    const bool   can_pipeline = (kv_len >= FA_MIN_KV_BLOCKS * bc_unit && hmx_fa_can_overlap(p) && (!p->has_mask || p->mask_broadcast));
 
     // Br_max: largest Br aligned to br_unit that does not exceed qo_len.
     const size_t Br_max = qo_len >= br_unit ? hex_align_down(qo_len, br_unit) : br_unit;
@@ -562,7 +567,7 @@ static inline int hmx_fa_find_chunk_size(struct hmx_fa_layout_params * p,
                 // This Bc fits for this Br!
                 const size_t q_blocks       = (qo_len + Br - 1) / Br;
                 const size_t kv_blocks      = (kv_len + Bc - 1) / Bc;
-                const size_t actual_hvx     = (kv_blocks >= 3 && n_hvx >= 2) ? n_hvx : 1;
+                const size_t actual_hvx     = (kv_blocks >= 3 || p->overlap < 0) ? n_hvx : 1;
                 const size_t n_rows_g       = Br * gqa_factor;
                 const size_t n_row_vec_cnt  = (n_rows_g + 63) / 64;
                 const size_t n_use          = n_row_vec_cnt < actual_hvx ? n_row_vec_cnt : actual_hvx;

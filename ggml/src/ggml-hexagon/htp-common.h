@@ -26,6 +26,7 @@ extern int    opt_mm_select;
 extern int    opt_mm_fwht;
 extern int    opt_fa_select;
 extern int    opt_fa_split;
+extern int    opt_hmx_fa;
 extern int    opt_li_select;
 extern int    opt_gdn_select;
 extern int    opt_ssm_select;
@@ -152,6 +153,7 @@ struct ggml_hexagon_session;
 const char * htp_session_name(const struct ggml_hexagon_session * sess);
 size_t       htp_session_vtcm_size(const struct ggml_hexagon_session * sess);
 uint32_t     htp_session_n_hvx(const struct ggml_hexagon_session * sess);
+uint32_t     htp_session_n_hvx_hmx(const struct ggml_hexagon_session * sess); // HVX threads next to HMX, see opt_hmx_hvx
 uint32_t     htp_session_n_hmx(const struct ggml_hexagon_session * sess);
 uint32_t     htp_session_mdev_count(const struct ggml_hexagon_session * sess);
 

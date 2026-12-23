@@ -94,7 +94,11 @@ int    opt_verbose    = 0;
 int    opt_profile    = 0; // profiling mode (0-disabled, 1-basic, 2-pmu)
 bool   opt_hostbuf    = true;
 bool   opt_dma64      = false;
-int    opt_graph_hvx  = 0; // more rows than this: one HVX thread (0 = off)
+// DSPs with 4 hardware threads and 2 HVX contexts (v73): while both contexts and HMX are busy at the same time, now and then one
+// vector of a result is wrong (about every 8 s of full load, in every version so far). GGML_HEXAGON_HMX_HVX=1: never more than this
+// many HVX threads next to HMX. Kernels without HMX, and the parts of attention that do not overlap with HMX, still use all of them.
+int    opt_hmx_hvx    = 0; // 0 = no limit
+int    opt_hmx_fa     = 0; // attention with that limit: 0 = HVX (all threads) and HMX in turns, 1 = HVX (limited) next to HMX
 int    opt_power_mode = HTP_POWER_MODE_BURST; // DCVS/HMX power profile requested at session start
 
 static const std::pair<const char *, int> htp_power_mode_names[] = {
@@ -329,7 +333,6 @@ struct ggml_hexagon_session {
 
     uint32_t n_threads   = 0;
     uint32_t n_hvx       = 0;
-    uint32_t n_hvx_graph = 0; // HVX threads for the current graph, see ggml_hexagon_graph_n_hvx()
     uint32_t n_hmx       = 0;
     uint64_t vtcm_size   = 0;
     size_t   max_vmem    = 0;
@@ -398,7 +401,8 @@ struct ggml_hexagon_session {
 
 const char * htp_session_name(const struct ggml_hexagon_session * sess) { return sess->c_name(); }
 size_t       htp_session_vtcm_size(const struct ggml_hexagon_session * sess) { return htp_vtcm_usable_size(sess->vtcm_size); }
-uint32_t     htp_session_n_hvx(const struct ggml_hexagon_session * sess) { return sess->n_hvx_graph ? sess->n_hvx_graph : sess->n_hvx; }
+uint32_t     htp_session_n_hvx(const struct ggml_hexagon_session * sess) { return sess->n_hvx; }
+uint32_t     htp_session_n_hvx_hmx(const struct ggml_hexagon_session * sess) { return opt_hmx_hvx > 0 ? (std::min)((uint32_t) opt_hmx_hvx, sess->n_hvx) : sess->n_hvx; }
 uint32_t     htp_session_n_hmx(const struct ggml_hexagon_session * sess) { return sess->n_hmx; }
 uint32_t     htp_session_mdev_count(const struct ggml_hexagon_session * sess) { return sess->mdev.count; }
 
@@ -2712,22 +2716,6 @@ static void ggml_hexagon_graph_append_opnode(
     }
 }
 
-// DSPs with 4 hardware threads and 2 HVX contexts (v73): with both contexts in use, now and then one vector of a result is wrong
-// (about one in 100 layers with 256 rows, in every version so far). With one HVX thread it never happens.
-static uint32_t ggml_hexagon_graph_n_hvx(const ggml_hexagon_session * sess, const ggml_cgraph * graph) {
-    if (sess->n_hvx != 2 || sess->n_threads > 4 || opt_graph_hvx == 0) {
-        return sess->n_hvx;
-    }
-    int64_t rows = 0;
-    for (int i = 0; i < graph->n_nodes; ++i) {
-        const ggml_tensor * n = graph->nodes[i];
-        if (n->op == GGML_OP_MUL_MAT && htp_op_remap(n) == HTP_OP_MUL_MAT) { // not the Hadamard transform of the KV cache
-            rows = std::max(rows, n->src[1]->ne[1]);
-        }
-    }
-    return rows > opt_graph_hvx ? 1 : 2;
-}
-
 static ggml_status ggml_backend_hexagon_graph_compute(ggml_backend_t backend, ggml_cgraph * graph) {
     auto sess = static_cast<ggml_hexagon_session *>(backend->context);
 
@@ -2738,7 +2726,6 @@ static ggml_status ggml_backend_hexagon_graph_compute(ggml_backend_t backend, gg
     HEX_VERBOSE("ggml-hex: %s graph-compute n_nodes %d\n", sess->c_name(), graph->n_nodes);
 
     const bool cache_hit = graph->uid != 0 && sess->cached_uid == graph->uid;
-    sess->n_hvx_graph = ggml_hexagon_graph_n_hvx(sess, graph);
     if (!cache_hit) {
         ggml_hexagon_graph_repack(graph, sess);
 
@@ -3773,8 +3760,11 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
     const char * str_hostbuf  = getenv("GGML_HEXAGON_HOSTBUF");
     const char * str_dma64    = getenv("GGML_HEXAGON_DMA64");
     const char * str_power_mode = getenv("GGML_HEXAGON_POWER_MODE");
-    if (const char * str = getenv("GGML_HEXAGON_GRAPH_HVX")) {
-        opt_graph_hvx = atoi(str);
+    if (const char * str = getenv("GGML_HEXAGON_HMX_HVX")) {
+        opt_hmx_hvx = atoi(str);
+    }
+    if (const char * str = getenv("GGML_HEXAGON_HMX_FA")) {
+        opt_hmx_fa = atoi(str);
     }
 
     // Init Arch first since it affects other defaults

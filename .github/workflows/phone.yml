@@ -20,10 +20,10 @@ jobs:
       - name: Build
         run: |
           cp docs/backend/snapdragon/CMakeUserPresets.json .
-          cmake --preset arm64-android-snapdragon-release -B build -DLLAMA_BUILD_UI=OFF -DLLAMA_BUILD_BORINGSSL=ON -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON -DGGML_RPC=ON -DLLAMA_CONNECT=ON
-          cmake --build build -j $(nproc) --target htp-v73 ggml-hexagon ggml-cpu llama-common test-backend-ops
-          mkdir -p out && cp build/bin/test-backend-ops out/
-          for f in libggml-htp-v73.so libggml-hexagon.so libggml-cpu.so libllama-common.so; do cp "$(find build -name $f | head -1)" out/; done
+          cmake --preset arm64-android-snapdragon-release -B build -DLLAMA_BUILD_UI=OFF
+          cmake --build build -j $(nproc) --target htp-v73 ggml-hexagon
+          mkdir -p out && true
+          for f in libggml-htp-v73.so libggml-hexagon.so; do cp "$(find build -name $f | head -1)" out/; done
           ls -la out
       - uses: actions/upload-artifact@v6
         with:

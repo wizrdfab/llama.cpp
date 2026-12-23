@@ -452,7 +452,10 @@ static bool htp_kparams_solve_flash_attn(
         lp.gqa_factor     = G;
         lp.DK             = DK_pad;
         lp.DV             = DV_pad;
-        lp.n_hvx          = n_hvx;
+        const bool     limited  = htp_session_n_hvx_hmx(sess) < n_hvx;
+        const uint32_t n_hvx_fa = limited && opt_hmx_fa == 1 ? htp_session_n_hvx_hmx(sess) : n_hvx;
+        lp.overlap        = !limited ? 0 : opt_hmx_fa == 1 ? 1 : -1;
+        lp.n_hvx          = n_hvx_fa;
         lp.n_heads        = n_head;
         lp.has_mask       = has_mask;
         lp.mask_broadcast = mask_broadcast;
@@ -475,13 +478,13 @@ static bool htp_kparams_solve_flash_attn(
             kparams->Br                   = lp.Br;
             kparams->Bc                   = lp.Bc;
             kparams->n_kv_blocks          = (uint16_t) n_kv_blocks;
-            kparams->n_hvx                = (kparams->n_kv_blocks >= 3 && n_hvx >= 2) ? n_hvx : 1;
+            kparams->n_hvx                = (kparams->n_kv_blocks >= 3 || lp.overlap < 0) ? n_hvx_fa : 1;
             kparams->u.hmx.g_br           = hex_align_up(G * lp.Br, use_w8a8 ? HMX_W8A8_ACT_TILE_N_ROWS : HMX_FP16_TILE_N_ROWS);
             if (mask_broadcast) {
                 kparams->flags |= HTP_FA_FLAG_MASK_BCAST;
             }
             // vtcm_mask_buf is single-buffered for non-broadcast masks, so disable block pipelining.
-            const bool pipeline = (kparams->n_kv_blocks >= 3 && n_hvx >= 2 && (!has_mask || mask_broadcast));
+            const bool pipeline = (kparams->n_kv_blocks >= 3 && hmx_fa_can_overlap(&lp) && (!has_mask || mask_broadcast));
             if (pipeline) {
                 kparams->flags |= HTP_FA_FLAG_PIPELINE;
             }
@@ -843,7 +846,7 @@ static bool htp_kparams_solve_hmx_mm(
     const bool     bias_batched      = bias && (bias->ne[2] > 1 || bias->ne[3] > 1);
     const bool     is_tiled          = ggml_hexagon_tensor_will_tile(src0);
     const int      aligned_tile_size = is_tiled ? htp_tensor_get_tile_padded_size(wtype) : 0;
-    const int      n_hvx             = (int) htp_session_n_hvx(sess);
+    const int      n_hvx             = (int) htp_session_n_hvx_hmx(sess);
     const uint32_t mdev_count        = htp_session_mdev_count(sess);
 
     int m_for_solver        = ne11;
