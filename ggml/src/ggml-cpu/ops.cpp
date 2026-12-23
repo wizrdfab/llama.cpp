@@ -9168,6 +9168,58 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
     }
 }
 
+// dst[c*nr_dst + r] = src[r*nc + c]
+static void ggml_fa_transpose_f32(const float * src, int64_t nr, int64_t nc, float * dst, int64_t nr_dst) {
+    int64_t r = 0;
+#if defined(__ARM_NEON) && defined(__aarch64__)
+    for (; r + 3 < nr; r += 4) {
+        const float * s0 = src + r*nc;
+        const float * s1 = s0 + nc;
+        const float * s2 = s1 + nc;
+        const float * s3 = s2 + nc;
+        int64_t c = 0;
+        for (; c + 3 < nc; c += 4) {
+            const float32x4_t a0 = vld1q_f32(s0 + c);
+            const float32x4_t a1 = vld1q_f32(s1 + c);
+            const float32x4_t a2 = vld1q_f32(s2 + c);
+            const float32x4_t a3 = vld1q_f32(s3 + c);
+            const float64x2_t t0 = vreinterpretq_f64_f32(vtrn1q_f32(a0, a1));
+            const float64x2_t t1 = vreinterpretq_f64_f32(vtrn2q_f32(a0, a1));
+            const float64x2_t t2 = vreinterpretq_f64_f32(vtrn1q_f32(a2, a3));
+            const float64x2_t t3 = vreinterpretq_f64_f32(vtrn2q_f32(a2, a3));
+            float * d = dst + c*nr_dst + r;
+            vst1q_f32(d,              vreinterpretq_f32_f64(vtrn1q_f64(t0, t2)));
+            vst1q_f32(d +   nr_dst,   vreinterpretq_f32_f64(vtrn1q_f64(t1, t3)));
+            vst1q_f32(d + 2*nr_dst,   vreinterpretq_f32_f64(vtrn2q_f64(t0, t2)));
+            vst1q_f32(d + 3*nr_dst,   vreinterpretq_f32_f64(vtrn2q_f64(t1, t3)));
+        }
+        for (; c < nc; c++) {
+            dst[c*nr_dst + r + 0] = s0[c];
+            dst[c*nr_dst + r + 1] = s1[c];
+            dst[c*nr_dst + r + 2] = s2[c];
+            dst[c*nr_dst + r + 3] = s3[c];
+        }
+    }
+#endif
+    for (; r < nr; r++) {
+        for (int64_t c = 0; c < nc; c++) {
+            dst[c*nr_dst + r] = src[r*nc + c];
+        }
+    }
+}
+
+// the rows of a head are far apart in the KV cache (the other heads are in between), hardware prefetchers do not follow them
+static inline void ggml_fa_prefetch_row(const char * row, size_t size) {
+#if defined(__GNUC__) || defined(__clang__)
+    for (size_t i = 0; i < size + 63; i += 64) {
+        __builtin_prefetch(row + i);
+    }
+#else
+    GGML_UNUSED(row);
+    GGML_UNUSED(size);
+#endif
+}
+
 static void ggml_compute_forward_flash_attn_ext_tiled(
         const ggml_compute_params * params,
         ggml_tensor * dst,
@@ -9216,6 +9268,8 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
     ggml_to_float_t const k_to_float = ggml_get_type_traits(k_type)->to_float;
     ggml_to_float_t const v_to_float = ggml_get_type_traits(v_type)->to_float;
 
+    const size_t size_k_row = ggml_row_size(k_type, DK);
+    const size_t size_v_row = ggml_row_size(v_type, DV);
 
     // broadcast factors
     const int64_t rk2 = neq2/nek2;
@@ -9380,24 +9434,26 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
 
             // Pack K tile transposed: K_f32[dk][kv] so KV_TILE is contiguous (SIMD dim)
             // Zero-pad the last tile so the GEMM always operates on KV_TILE_SZ columns
-            for (int tk = 0; tk < kv_tile; tk++) {
-                const char * k_data = (const char *)k->data + kv_row(ic + tk)*nbk1 + ik2*nbk2 + ik3*nbk3;
-                if (k_type == GGML_TYPE_F16) {
-                    const ggml_fp16_t * k_f16 = (const ggml_fp16_t *)k_data;
-                    for (int64_t dk = 0; dk < DK; dk++) {
-                        K_f32[dk * KV_TILE_SZ + tk] = GGML_CPU_FP16_TO_FP32(k_f16[dk]);
+            // V32 is free until the V rows are unpacked: with DK <= DV it holds all rows of the K tile, else one at a time
+            const int n_k_rows = DK <= DV ? KV_TILE_SZ : 1;
+            for (int tk0 = 0; tk0 < kv_tile; tk0 += n_k_rows) {
+                const int n_rows = std::min(n_k_rows, kv_tile - tk0);
+                float * k_rows = DK <= DV ? V32 : k_tmp;
+                for (int i = 0; i < n_rows; i++) {
+                    const int64_t tk = ic + tk0 + i;
+                    const char * k_data = (const char *)k->data + kv_row(tk)*nbk1 + ik2*nbk2 + ik3*nbk3;
+                    if (tk + 8 < n_kv_cols) {
+                        ggml_fa_prefetch_row((const char *)k->data + kv_row(tk + 8)*nbk1 + ik2*nbk2 + ik3*nbk3, size_k_row);
                     }
-                } else if (k_type == GGML_TYPE_F32) {
-                    const float * k_f32_src = (const float *)k_data;
-                    for (int64_t dk = 0; dk < DK; dk++) {
-                        K_f32[dk * KV_TILE_SZ + tk] = k_f32_src[dk];
-                    }
-                } else {
-                    k_to_float(k_data, k_tmp, DK);
-                    for (int64_t dk = 0; dk < DK; dk++) {
-                        K_f32[dk * KV_TILE_SZ + tk] = k_tmp[dk];
+                    if (k_type == GGML_TYPE_F16) {
+                        ggml_cpu_fp16_to_fp32((const ggml_fp16_t *)k_data, k_rows + i*DK, DK);
+                    } else if (k_type == GGML_TYPE_F32) {
+                        memcpy(k_rows + i*DK, k_data, DK*sizeof(float));
+                    } else {
+                        k_to_float(k_data, k_rows + i*DK, DK);
                     }
                 }
+                ggml_fa_transpose_f32(k_rows, n_rows, DK, K_f32 + tk0, KV_TILE_SZ);
             }
             memset(KQ, 0, tile_rows * KV_TILE_SZ * sizeof(float));
             simd_gemm(KQ, (const float *)Q_q, K_f32, tile_rows, DK, KV_TILE_SZ);
@@ -9459,6 +9515,9 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
             // Pack V tile to contiguous F32, zero-padded
             for (int tk = 0; tk < kv_tile; tk++) {
                 const char * v_data = (const char *)v->data + kv_row(ic + tk)*nbv1 + iv2*nbv2 + iv3*nbv3;
+                if (ic + tk + 8 < n_kv_cols) {
+                    ggml_fa_prefetch_row((const char *)v->data + kv_row(ic + tk + 8)*nbv1 + iv2*nbv2 + iv3*nbv3, size_v_row);
+                }
                 if (v_type == GGML_TYPE_F16) {
                     ggml_cpu_fp16_to_fp32((const ggml_fp16_t *)v_data, V32 + tk * DV, DV);
                 } else if (v_type == GGML_TYPE_F32) {
