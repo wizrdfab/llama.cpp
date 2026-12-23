@@ -21,8 +21,8 @@ jobs:
         run: |
           cp docs/backend/snapdragon/CMakeUserPresets.json .
           cmake --preset arm64-android-snapdragon-release -B build -DLLAMA_BUILD_UI=OFF
-          cmake --build build -j $(nproc) --target htp-v73 test-backend-ops
-          mkdir -p out && find build -name libggml-htp-v73.so | head -1 | xargs -I{} cp {} out/ && cp build/bin/test-backend-ops out/
+          cmake --build build -j $(nproc) --target htp-v73 ggml-cpu test-backend-ops
+          mkdir -p out && find build -name libggml-htp-v73.so | head -1 | xargs -I{} cp {} out/ && cp build/bin/test-backend-ops out/ && find build -name libggml-cpu.so | head -1 | xargs -I{} cp {} out/
           ls -la out
       - uses: actions/upload-artifact@v6
         with:

@@ -9266,15 +9266,24 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
         const int32_t * rows = kv_rows ? (const int32_t *) ((const char *) kv_rows->data + iq3*kv_rows->nb[1]) : nullptr;
         auto kv_row = [rows](int64_t i) -> int64_t { return rows ? std::max<int32_t>(rows[i], 0) : i; };
 
+        // Heads that share K and V can be in one tile, so that few tokens (e.g. speculative verification) fill it, too
+        const int64_t n_shared = rk2 == rv2 ? rk2 : 1;
+        const int64_t n_heads_left = n_shared - iq2 % n_shared;
+
         // Number of valid rows in this tile:
         // - limited by tile size (Q_TILE_SZ)
         // - limited by chunk boundary (ir1 - ir)
-        // - limited by head boundary (neq1 - iq1) to avoid crossing into next head
-        const int tile_rows = MIN(Q_TILE_SZ, MIN((int)(ir1 - ir), (int)(neq1 - iq1)));
+        // - limited to the heads with the same K and V
+        const int tile_rows = MIN(Q_TILE_SZ, MIN((int)(ir1 - ir), (int)(n_heads_left*neq1 - iq1)));
         GGML_ASSERT(tile_rows > 0);
 
-        const uint32_t h = iq2; // head index
-        const float slope = (max_bias > 0.0f) ? h < n_head_log2 ? powf(m0, h + 1) : powf(m1, 2*(h - n_head_log2) + 1) : 1.0f;
+        // token and head of a tile row
+        auto row_q1 = [&](int tq) -> int64_t { return (iq1 + tq) % neq1; };
+        auto row_q2 = [&](int tq) -> int64_t { return iq2 + (iq1 + tq) / neq1; };
+
+        auto head_slope = [&](uint32_t h) -> float {
+            return (max_bias > 0.0f) ? h < n_head_log2 ? powf(m0, h + 1) : powf(m1, 2*(h - n_head_log2) + 1) : 1.0f;
+        };
 
         float S[Q_TILE_SZ];
         float M[Q_TILE_SZ];
@@ -9316,7 +9325,7 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
         {
             float * Q_f32 = (float *)Q_q;
             for (int tq = 0; tq < tile_rows; tq++) {
-                const float * pq = (const float *) ((char *) q->data + ((iq1 + tq)*nbq1 + iq2*nbq2 + iq3*nbq3));
+                const float * pq = (const float *) ((char *) q->data + (row_q1(tq)*nbq1 + row_q2(tq)*nbq2 + iq3*nbq3));
                 memcpy(Q_f32 + tq * DK, pq, DK * sizeof(float));
             }
         }
@@ -9334,9 +9343,17 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
                 bool can_skip = true;
                 has_neg_inf = (kv_tile < KV_TILE_SZ);
                 for (int tq = 0; tq < tile_rows; tq++) {
-                    const ggml_fp16_t * mp_row = (const ggml_fp16_t *)((const char *) mask->data + (iq1 + tq)*mask->nb[1] + (iq2%mask->ne[2])*mask->nb[2] + (iq3%mask->ne[3])*mask->nb[3]);
-                    const float   * bias_row = bias      ? (const float   *) ((const char *) bias->data      + (iq3*neq1 + iq1 + tq)*bias->nb[2] + iq2*bias->nb[1]) : nullptr;
-                    const int32_t * bins     = bias_idxs ? (const int32_t *) ((const char *) bias_idxs->data + (iq3*neq1 + iq1 + tq)*bias_idxs->nb[1]) : nullptr;
+                    const int64_t q1 = row_q1(tq);
+                    const int64_t q2 = row_q2(tq);
+                    if (tq >= neq1 && mask->ne[2] == 1 && max_bias == 0.0f && !bias) {
+                        // same mask as the head before
+                        memcpy(mask32 + tq * KV_TILE_SZ, mask32 + (tq - neq1) * KV_TILE_SZ, KV_TILE_SZ * sizeof(float));
+                        continue;
+                    }
+                    const float slope = head_slope(q2);
+                    const ggml_fp16_t * mp_row = (const ggml_fp16_t *)((const char *) mask->data + q1*mask->nb[1] + (q2%mask->ne[2])*mask->nb[2] + (iq3%mask->ne[3])*mask->nb[3]);
+                    const float   * bias_row = bias      ? (const float   *) ((const char *) bias->data      + (iq3*neq1 + q1)*bias->nb[2] + q2*bias->nb[1]) : nullptr;
+                    const int32_t * bins     = bias_idxs ? (const int32_t *) ((const char *) bias_idxs->data + (iq3*neq1 + q1)*bias_idxs->nb[1]) : nullptr;
                     for (int tk = 0; tk < kv_tile; tk++) {
                         float m = GGML_CPU_FP16_TO_FP32(mp_row[ic + tk]);
                         if (bias_row) {
@@ -9463,9 +9480,9 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
 
         // sinks (apply only to valid rows in the tile)
         if (sinks) {
-            const float s = ((float *)((char *) sinks->data))[h];
-
             for (int tq = 0; tq < tile_rows; tq++) {
+                const float s = ((float *)((char *) sinks->data))[row_q2(tq)];
+
                 float ms = 1.0f;
                 float vs = 1.0f;
 
@@ -9486,8 +9503,8 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
             ggml_vec_scale_f32(DV, VKQ32 + tq * DV, S_inv);
 
             // dst indices
-            const int i1 = iq1 + tq;
-            const int i2 = iq2;
+            const int i1 = row_q1(tq);
+            const int i2 = row_q2(tq);
             const int i3 = iq3;
 
             // permute(0, 2, 1, 3)
@@ -9679,9 +9696,12 @@ static void ggml_compute_forward_flash_attn_ext_f16(
 
         ggml_barrier(params->threadpool);
 
-        const int64_t dr = (nr + nchunk - 1) / nchunk;
+        int64_t dr = (nr + nchunk - 1) / nchunk;
 
         static constexpr int64_t Q_TILE_SZ  = ggml_fa_tile_config::Q;
+
+        // rows of the heads that share K and V: enough of them pay for the conversion of K and V even with few tokens
+        const int64_t nr_shared = neq2/nek2 == neq2/v->ne[2] ? neq1*(neq2/nek2) : neq1;
         const bool k_can_to_float = (k->type == GGML_TYPE_F32 || k->type == GGML_TYPE_F16 ||
                                      ggml_get_type_traits(k->type)->to_float != nullptr);
         const bool v_can_to_float = (v->type == GGML_TYPE_F32 || v->type == GGML_TYPE_F16 ||
@@ -9690,7 +9710,7 @@ static void ggml_compute_forward_flash_attn_ext_f16(
                                (q->type == GGML_TYPE_F32 &&
                                 k_can_to_float &&
                                 v_can_to_float &&
-                                neq1 >= Q_TILE_SZ);
+                                (neq1 >= Q_TILE_SZ || nr_shared >= 16));
 #if defined(GGML_SIMD) && !defined(__x86_64__) && !defined(_M_X64)
 #if defined(__ARM_FEATURE_SVE)
         const int64_t f32_epr = svcntw();
@@ -9699,6 +9719,11 @@ static void ggml_compute_forward_flash_attn_ext_f16(
 #endif
         use_tiled &= (DV % f32_epr == 0);
 #endif
+        if (use_tiled && neq1 < Q_TILE_SZ) {
+            dr     = MIN(nr_shared, Q_TILE_SZ);
+            nchunk = (nr + dr - 1) / dr;
+        }
+
         int current_chunk = ith;
 
         while (current_chunk < nchunk) {
