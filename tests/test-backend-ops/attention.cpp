@@ -542,7 +542,9 @@ struct test_flash_attn_ext_decode : public test_flash_attn_ext {
             std::vector<float>   row(hsk);
             std::vector<uint8_t> data(ggml_nbytes(t));
             for (int64_t ir = 0; ir < n_rows; ++ir) {
-                const float scale = name[0] == 'k' ? normal(rng) : 0.1f*std::exp(0.5f*normal(rng));
+                // the first cell attracts a lot of attention and has tiny values, like the first token of a real context
+                const bool  first = ir < n_rows/t->ne[2];
+                const float scale = name[0] == 'k' ? (first ? 2.0f : normal(rng)) : (first ? 0.002f : 0.1f*std::exp(0.5f*normal(rng)));
                 for (int64_t i = 0; i < hsk; ++i) {
                     row[i] = name[0] == 'k' ? normal(rng) + scale*dir[ir%nh*hsk + i] : scale*normal(rng);
                 }

@@ -205,6 +205,18 @@ static inline HVX_Vector fa_few_exp2_q15(HVX_Vector x) {
     return Q6_Vh_vlsr_VhVh(y, Q6_Vuh_vlsr_VuhR(t, 10));
 }
 
+// Maximum of each of 4 vectors of int16: [m0, m1, m2, m3] repeated
+static inline HVX_Vector fa_few_max4_i16(HVX_Vector a, HVX_Vector b, HVX_Vector c, HVX_Vector d) {
+    const HVX_VectorPair ab = Q6_W_vshuff_VVR(b, a, -2);
+    const HVX_VectorPair cd = Q6_W_vshuff_VVR(d, c, -2);
+    const HVX_VectorPair x  = Q6_W_vshuff_VVR(Q6_Vh_vmax_VhVh(Q6_V_lo_W(cd), Q6_V_hi_W(cd)), Q6_Vh_vmax_VhVh(Q6_V_lo_W(ab), Q6_V_hi_W(ab)), -4);
+    HVX_Vector m = Q6_Vh_vmax_VhVh(Q6_V_lo_W(x), Q6_V_hi_W(x));
+    m = Q6_Vh_vmax_VhVh(m, Q6_V_vror_VR(m, 64));
+    m = Q6_Vh_vmax_VhVh(m, Q6_V_vror_VR(m, 32));
+    m = Q6_Vh_vmax_VhVh(m, Q6_V_vror_VR(m, 16));
+    return Q6_Vh_vmax_VhVh(m, Q6_V_vror_VR(m, 8));
+}
+
 // Maximum of each of 4 vectors of fp16: [m0, m1, m2, m3] repeated
 static inline HVX_Vector fa_few_max4(HVX_Vector a, HVX_Vector b, HVX_Vector c, HVX_Vector d) {
     const HVX_VectorPair ab = Q6_W_vshuff_VVR(b, a, -2);
@@ -230,10 +242,12 @@ static inline HVX_Vector fa_few_sum4(HVX_Vector a, HVX_Vector b, HVX_Vector c, H
 
 // Softmax weights of 4 query rows for a block of 128 KV rows
 // s: scores; v_scale[b][2]: scales of the V rows relative to the block maximum, 255 * 128 = 1
-// w[b * 4 + q]: weight x scale as unsigned bytes in the row group order of fa_few_prep_v()
+// w[b * 4 + q]: weight x scale as unsigned bytes in the row group order of fa_few_prep_v(), times 2^w_shift[b][q] to use their range
+// (the row with the largest weight often has small values, e.g. the first token)
 // w_sum[b][q]: their sums, p_sum[q]: sum of the Q15 weights, m[q]: score maximum of the block (weights are relative to it)
 static void fa_few_weights(const HVX_Vector * restrict s, uint32_t s_stride, const HVX_Vector (* restrict v_scale)[2], uint32_t n_b,
-                           HVX_Vector * restrict w, HVX_Vector * restrict w_sum, HVX_Vector * restrict p_sum, HVX_Vector * restrict m) {
+                           HVX_Vector * restrict w, HVX_Vector * restrict w_shift, HVX_Vector * restrict w_sum,
+                           HVX_Vector * restrict p_sum, HVX_Vector * restrict m) {
     HVX_Vector sm[4], p[4][2];
     #pragma unroll
     for (uint32_t q = 0; q < 4; q++) sm[q] = Q6_Vhf_vmax_VhfVhf(s[q * s_stride], s[q * s_stride + 1]);
@@ -251,12 +265,21 @@ static void fa_few_weights(const HVX_Vector * restrict s, uint32_t s_stride, con
     *p_sum = fa_few_sum4(ps[0], ps[1], ps[2], ps[3]);
 
     for (uint32_t b = 0; b < n_b; b++) {
-        HVX_Vector ws[4];
+        HVX_Vector ws[4], x[4][2];
         #pragma unroll
         for (uint32_t q = 0; q < 4; q++) {
+            x[q][0] = Q6_Vh_vmpy_VhVh_s1_rnd_sat(p[q][0], v_scale[b][0]);
+            x[q][1] = Q6_Vh_vmpy_VhVh_s1_rnd_sat(p[q][1], v_scale[b][1]);
+        }
+        const HVX_Vector v_x = fa_few_max4_i16(Q6_Vh_vmax_VhVh(x[0][0], x[0][1]), Q6_Vh_vmax_VhVh(x[1][0], x[1][1]),
+                                               Q6_Vh_vmax_VhVh(x[2][0], x[2][1]), Q6_Vh_vmax_VhVh(x[3][0], x[3][1]));
+        const HVX_Vector v_n = Q6_Vh_vmin_VhVh(Q6_Vh_vnormamt_Vh(v_x), Q6_Vh_vsplat_R(7));  // 7: x is below 256
+        w_shift[b] = v_n;
+        #pragma unroll
+        for (uint32_t q = 0; q < 4; q++) {
+            const HVX_Vector n = hvx_vec_repl_f16(Q6_V_vror_VR(v_n, 2 * q));
             // the shift interleaves its inputs: even bytes from rows 0..63, odd bytes from rows 64..127
-            const HVX_Vector y = Q6_Vub_vasr_VhVhR_rnd_sat(Q6_Vh_vmpy_VhVh_s1_rnd_sat(p[q][1], v_scale[b][1]),
-                                                           Q6_Vh_vmpy_VhVh_s1_rnd_sat(p[q][0], v_scale[b][0]), 7);
+            const HVX_Vector y = Q6_Vub_vasr_VhVhR_rnd_sat(Q6_Vh_vasl_VhVh(x[q][1], n), Q6_Vh_vasl_VhVh(x[q][0], n), 7);
             w[b * 4 + q] = y;
             ws[q]        = Q6_Vuw_vrmpy_VubRub(y, 0x01010101);
         }
@@ -323,6 +346,8 @@ struct fa_few_ddr {
     struct hvx_mm_few_act act[FA_FEW_MAX_Q / 4 * (FA_FEW_MAX_DIM / 32)];
     HVX_Vector w[FA_FEW_MAX_Q / 4][FA_FEW_MAX_DIM / 32 * 4];
     HVX_Vector w_sum[FA_FEW_MAX_Q / 4][FA_FEW_MAX_DIM / 32];
+    HVX_Vector w_shift[FA_FEW_MAX_DIM / 32];
+    int16_t    shift[FA_FEW_MAX_DIM / 32][64] __attribute__((aligned(128)));
     HVX_Vector v_scale[FA_FEW_MAX_DIM / 32][2];
     HVX_Vector v_neg_off[FA_FEW_MAX_Q];
     HVX_Vector v_max[FA_FEW_MAX_Q];
@@ -381,6 +406,13 @@ static __attribute__((noinline)) void fa_few_abs_scales(uint8_t * raw, uint32_t 
                 }
             }
         }
+    }
+}
+
+// The rest of the last block: rows that do not exist must not take part in the maximum of the scales
+static inline void fa_few_clear_rows(uint8_t * raw, uint32_t stride, uint32_t n_rows) {
+    for (HVX_Vector * p = (HVX_Vector *) (raw + (size_t) n_rows * stride); p < (HVX_Vector *) (raw + FA_FEW_BLOCK * (size_t) stride); p++) {
+        *p = Q6_V_vzero();
     }
 }
 
@@ -467,6 +499,7 @@ static void fa_few_kv_head(const struct fa_few_context * ctx, dma_queue * dma_q,
     const HVX_Vector v_off_k = fa_few_scale_offsets(k_stride);
     for (uint32_t blk = 0; blk < n_blocks; blk++) {
         uint8_t * r = (uint8_t *) dma_queue_pop(dma_q).dst;
+        if (blk + 1 == n_blocks) fa_few_clear_rows(r, k_stride, k->ne[1] - blk * FA_FEW_BLOCK);
         for (uint32_t i = 0; i < 2; i++) {
             fa_few_gather_scales(r + i * 64 * (size_t) k_stride, k_stride, n_kt, 1, v_off_k, scales + i * n_kt);
             fa_few_prep_k(r + i * 64 * (size_t) k_stride, k_stride, n_kt, tiles + i * 16 * n_kt, tmp);
@@ -505,6 +538,7 @@ static void fa_few_kv_head(const struct fa_few_context * ctx, dma_queue * dma_q,
     HVX_Vector       v_norm  = v_zero;  // qf32 sums of the Q15 weights
     for (uint32_t blk = 0; blk < n_blocks; blk++) {
         uint8_t * r = (uint8_t *) dma_queue_pop(dma_q).dst;
+        if (blk + 1 == n_blocks) fa_few_clear_rows(r, v_stride, v->ne[1] - blk * FA_FEW_BLOCK);
         for (uint32_t i = 0; i < 2; i++) {
             fa_few_gather_scales(r + i * 64 * (size_t) v_stride, v_stride, n_b, 2, v_off_v, scales + i);
         }
@@ -534,7 +568,10 @@ static void fa_few_kv_head(const struct fa_few_context * ctx, dma_queue * dma_q,
 
         for (uint32_t g = 0; g < n_groups; g++) {
             HVX_Vector v_p, v_m;
-            fa_few_weights(s + (size_t) g * 4 * n64 + blk * 2, n64, (const HVX_Vector (*)[2]) ddr->v_scale, n_b, ddr->w[g], ddr->w_sum[g], &v_p, &v_m);
+            fa_few_weights(s + (size_t) g * 4 * n64 + blk * 2, n64, (const HVX_Vector (*)[2]) ddr->v_scale, n_b, ddr->w[g], ddr->w_shift, ddr->w_sum[g], &v_p, &v_m);
+            for (uint32_t b = 0; b < n_b; b++) {
+                *(uint64_t *) (ddr->shift[b] + g * 4) = *(const uint64_t *) &ddr->w_shift[b];
+            }
             hvx_vec_store_u(ddr->p_sum + g * 4, 4 * sizeof(int32_t), v_p);
             hvx_vec_store_u(ddr->m_blk + g * 4, 4 * sizeof(__fp16), v_m);
         }
@@ -543,7 +580,10 @@ static void fa_few_kv_head(const struct fa_few_context * ctx, dma_queue * dma_q,
         const HVX_Vector v_e = hvx_vec_exp_f32(hvx_vec_mul_f32_f32(v_d, hvx_vec_splat_f32(0.69314718f)));
         v_norm = Q6_Vqf32_vadd_Vqf32Vqf32(v_norm, Q6_Vqf32_vmpy_VsfVsf(v_e, Q6_Vsf_equals_Vw(*(const HVX_Vector *) ddr->p_sum)));
         for (uint32_t b = 0; b < n_b; b++) {
-            *(HVX_Vector *) ddr->f[b] = hvx_vec_mul_f32_f32(v_e, hvx_vec_splat_f32((float) ddr->v_unit[b] * (1.0f / 255.0f)));
+            // 2^-shift as fp32
+            const HVX_Vector v_n = Q6_V_lo_W(Q6_Ww_vunpack_Vh(*(const HVX_Vector *) ddr->shift[b]));
+            const HVX_Vector v_2 = Q6_Vw_vasl_VwR(Q6_Vw_vsub_VwVw(Q6_V_vsplat_R(127), v_n), 23);
+            *(HVX_Vector *) ddr->f[b] = hvx_vec_mul_f32_f32(hvx_vec_mul_f32_f32(v_e, v_2), hvx_vec_splat_f32((float) ddr->v_unit[b] * (1.0f / 255.0f)));
         }
         for (uint32_t g = 0; g < n_groups; g++) {
             for (uint32_t b = 0; b < n_b; b++) {
