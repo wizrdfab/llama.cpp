@@ -80,15 +80,10 @@ static void hmx_queue_thread(void * arg) {
     while (!killed) {
         unsigned int seqn = atomic_load_explicit(&q->seqn, memory_order_acquire);
         if (seqn == prev_seqn) {
-#if __HVX_ARCH__ >= 79
             // drop HVX context before spinning/sleeping
             if (poll_cnt == HMX_QUEUE_POLL_COUNT) {
                 qurt_hvx_unlock();
             }
-#else
-            // This thread does not use HVX here. With two HVX contexts, both held by the work queue, the unlock of a context that
-            // it does not own corrupts the vector registers of the others: about one wrong unit of a result in 200 layers.
-#endif
             if (--poll_cnt) {
                 hex_pause();
                 continue;
