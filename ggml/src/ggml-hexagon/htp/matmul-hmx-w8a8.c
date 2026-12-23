@@ -794,7 +794,7 @@ static __attribute__((noinline)) void hmx_w8a8_mm_2d_pipe(hmx_w8a8_mm_2d_rt_t * 
     rt->out_p.dst_stride  = res_out_stride_elems;
     rt->out_p.bias_stride = has_2d_bias ? res_in_stride_elems : bias_stride;
 
-    const bool preissue_w0 = L->can_preissue_weight && n > 0;
+    const bool preissue_w0 = L->can_preissue_weight && htp_thread_mode != 2 && n > 0;
 
     for (size_t mr = 0; mr < (size_t) m; mr += m_chunk_n_rows) {
         const size_t n_rows      = hex_smin((size_t) m - mr, m_chunk_n_rows);
@@ -1014,7 +1014,7 @@ static __attribute__((noinline)) void hmx_w8a8_mm_2d_seq(hmx_w8a8_mm_2d_rt_t * r
     rt->out_p.dst_stride          = res_out_stride_elems;
     rt->out_p.bias_stride         = bias_stride;
 
-    const bool preissue_w0 = L->can_preissue_weight && n > 0;
+    const bool preissue_w0 = L->can_preissue_weight && htp_thread_mode != 2 && n > 0;
 
     for (size_t mr = 0; mr < (size_t) m; mr += m_chunk_n_rows) {
         const size_t n_rows = hex_smin((size_t) m - mr, m_chunk_n_rows);
@@ -1382,7 +1382,7 @@ static __attribute__((noinline)) void hmx_w8a8_mm_nx_glu_2d_pipe(hmx_w8a8_mm_nx_
 
     hmx_w8a8_matmul_task_t task_gate[2];
     hmx_w8a8_matmul_task_t task_up[2];
-    const bool preissue_gate0 = L->can_preissue_weight && n > 0;
+    const bool preissue_gate0 = L->can_preissue_weight && htp_thread_mode != 2 && n > 0;
 
     for (size_t mr = rt->m_start; mr < mr_end; mr += m_chunk_n_rows) {
         const size_t n_rows      = hex_smin(mr_end - mr, m_chunk_n_rows);
@@ -1901,7 +1901,7 @@ static __attribute__((noinline)) void hmx_w8a8_mm_nx_2d_pipe(hmx_w8a8_mm_nx_2d_r
 
     hmx_w8a8_matmul_task_t task_slots[2];
 
-    const bool preissue_p0 = L->can_preissue_weight && n_weights > 0
+    const bool preissue_p0 = L->can_preissue_weight && htp_thread_mode != 2 && n_weights > 0
                              && octx->src[0] && octx->dsts[0] && octx->src[0]->ne[1] > 0;
     const int  p0_wtype             = preissue_p0 ? (int) octx->src[0]->type : 0;
     const int  p0_tile_size         = preissue_p0 ? (int) htp_tensor_get_tile_size(p0_wtype) : 0;
@@ -2518,7 +2518,7 @@ int hmx_w8a8_mm_id_2d(
         .bias_elem_size     = sizeof(float),
     };
 
-    const bool preissue_p0 = L.can_preissue_weight && n > 0 && n_weights > 0;
+    const bool preissue_p0 = L.can_preissue_weight && htp_thread_mode != 2 && n > 0 && n_weights > 0;
 
     for (size_t mr = (size_t) m_start; mr < (size_t) mr_limit; mr += m_chunk_n_rows) {
         const size_t n_rows         = hex_smin((size_t) mr_limit - mr, m_chunk_n_rows);

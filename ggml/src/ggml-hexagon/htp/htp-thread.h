@@ -14,6 +14,7 @@ typedef struct {
 } htp_thread_t;
 
 extern atomic_uint htp_thread_count;
+extern int htp_thread_mode; // experiment: 1 = fetch helper below the others, 2 = no fetch helper, 3 = 1 and the HMX thread in between
 
 static inline void htp_thread_reset(void) {
     atomic_store_explicit(&htp_thread_count, 0, memory_order_relaxed);

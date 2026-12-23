@@ -150,7 +150,7 @@ dma_proxy_t dma_proxy_init(void * ptr, size_t capacity, uint32_t stack_size, dma
 
     htp_thread_init(&p->th, dma, trace);
 
-    int prio = qurt_thread_get_priority(qurt_thread_get_id());
+    int prio = qurt_thread_get_priority(qurt_thread_get_id()) + (htp_thread_mode == 1 || htp_thread_mode == 3 ? 4 : 0);
     if (prio < 1) {
         prio = 1;
     }

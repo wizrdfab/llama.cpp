@@ -583,12 +583,16 @@ static void htp_power_release(struct htp_context * ctx) {
     }
 }
 
+int htp_thread_mode = 0;
+
 AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
     struct htp_handle * h = (struct htp_handle *) handle;
     if (!h) {
         return AEE_EBADPARM;
     }
 
+    htp_thread_mode = (int) (power_mode >> 8);
+    power_mode &= 0xff;
     if (power_mode >= HTP_POWER_MODE_COUNT) {
         FARF(ERROR, "invalid power-mode %u, falling back to burst", (unsigned) power_mode);
         power_mode = HTP_POWER_MODE_BURST;

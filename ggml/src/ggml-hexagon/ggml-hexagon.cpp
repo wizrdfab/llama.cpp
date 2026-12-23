@@ -2534,7 +2534,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
 
     // Start dspqueue/opbatch processing
     err = htp_iface_start(this->handle, this->session_id, this->queue_id, this->n_hvx, opt_nhmx, opt_vtcm_size, this->max_vmem,
-                          (uint32_t) opt_power_mode);
+                          (uint32_t) opt_power_mode | (uint32_t) (getenv("GGML_HEXAGON_THREAD_MODE") ? atoi(getenv("GGML_HEXAGON_THREAD_MODE")) : 0) << 8);
     if (err != 0) {
         GGML_LOG_ERROR("ggml-hex: %s failed to start session: 0x%08x\n", this->c_name(), (unsigned) err);
         throw std::runtime_error("ggml-hex: iface start failed (see log for details)");
