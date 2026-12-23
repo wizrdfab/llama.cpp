@@ -2721,7 +2721,7 @@ static uint32_t ggml_hexagon_graph_n_hvx(const ggml_hexagon_session * sess, cons
     int64_t rows = 0;
     for (int i = 0; i < graph->n_nodes; ++i) {
         const ggml_tensor * n = graph->nodes[i];
-        if (n->op == GGML_OP_MUL_MAT) {
+        if (n->op == GGML_OP_MUL_MAT && htp_op_remap(n) == HTP_OP_MUL_MAT) { // not the Hadamard transform of the KV cache
             rows = std::max(rows, n->src[1]->ne[1]);
         }
     }
