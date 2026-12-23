@@ -214,15 +214,20 @@ Byte ordering: `Q2_K`, `Q3_K`, and `Q6_K` use `vrmpy` byte order within each 128
   - `bytes 256..383` (vec 2): sign mask, bit `g` set when `hmask` is 0 (quant = `low2 - 4`).
   - `bytes 384..511` (vec 3): FP16 scales `d * (scales[] - 32)`: `fp16[0..31]` for k 0..15, `fp16[32..63]` for k 16..31.
 
-- **Q4_K** (640 bytes per tile, `HTP_TENSOR_TILE_SIZE_Q4_K`, same layout as Q4_1 tile; each 256-k super-block splits into 8 tiles of 32 k):
+In DDR, the rows of 32 x K tiles of `Q4_K`, `Q5_K` and `Q6_K` have the size of the GGUF blocks (576, 704 and 840 bytes per tile,
+`HTP_TENSOR_TILE_SIZE_Q4_K` etc.): the vectors of the tiles without their scales, then the scale bytes of the super-blocks. The DMA
+fetches the parts into the tiles below, and the FP16 scales are computed in VTCM. Layout and code: `htp/compact-k.h`.
+The tiles in VTCM:
+
+- **Q4_K** (640 bytes per tile, `HTP_TENSOR_TILE_PADDED_SIZE_Q4_K`, same layout as Q4_1 tile; each 256-k super-block splits into 8 tiles of 32 k):
   - `bytes   0..511` (vec 0..3): 4-bit quants in 4-K-grouped order; `tile[p * 128 + row * 4 + j]` holds `k = 8*p + j` (low nibble) and `k = 8*p + 4 + j` (high nibble).
   - `bytes 512..639` (vec 4): 32x2 FP16 per row: `(d * sc, -dmin * m)`.
 
-- **Q5_K** (768 bytes per tile, `HTP_TENSOR_TILE_SIZE_Q5_K`):
+- **Q5_K** (768 bytes per tile, `HTP_TENSOR_TILE_PADDED_SIZE_Q5_K`):
   - `bytes   0..639` (vec 0..4): Q4_K tile (low 4 bits + FP16 scale/min pairs).
   - `bytes 640..767` (vec 5): 5th-bit plane in 4-K-grouped order; `plane[row * 4 + j]` holds bit `g` (`0..7`) for `k = 4*g + j`.
 
-- **Q6_K** (896 bytes per tile, `HTP_TENSOR_TILE_SIZE_Q6_K`):
+- **Q6_K** (896 bytes per tile, `HTP_TENSOR_TILE_PADDED_SIZE_Q6_K`):
   - `bytes   0..511` (vec 0..3): low 4 bits; vec `i` holds group `2i` (low nibble) and `2i+1` (high nibble).
   - `bytes 512..767` (vec 4..5): high 2 bits; vec `4+m` holds groups `4m..4m+3` at bit offsets 0, 2, 4, 6.
   - `bytes 768..895` (vec 6): FP16 scales `d * scales[]`: `fp16[0..31]` for k 0..15, `fp16[32..63]` for k 16..31.
