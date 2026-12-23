@@ -48,6 +48,7 @@ static void work_queue_thread(void * context) {
     FARF(HIGH, "work-queue: thread %u (tid %u) started", id, me->th.tid);
 
     unsigned int prev_seqn = 0;
+    bool         locked    = false;
 
     while (!atomic_load_explicit(&q->killed, memory_order_acquire)) {
         unsigned int seqn = atomic_load_explicit(&q->seqn, memory_order_acquire);
@@ -56,6 +57,7 @@ static void work_queue_thread(void * context) {
                 hex_pause();
             } else {
                 qurt_hvx_unlock();
+                locked = false;
                 qurt_futex_wait(&q->active, 0);
             }
             continue;
@@ -65,6 +67,9 @@ static void work_queue_thread(void * context) {
 
         unsigned int n = seqn & 0xffu;
         if (id < n) {
+            if (htp_thread_mode >= 4 && !locked) {
+                locked = qurt_hvx_lock(QURT_HVX_MODE_128B) == QURT_EOK;
+            }
             q->func(&me->th, n, id, q->data);
         }
 

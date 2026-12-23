@@ -24,6 +24,7 @@
 #define GGML_COMMON_DECL_C
 #include "ggml-common.h"
 #include "hex-bitmap.h"
+#include <qurt_hvx.h>
 #include "htp-ctx.h"
 #include "htp-ops.h"
 #include "htp-vtcm.h"
@@ -1456,6 +1457,9 @@ static void process_opbatch(struct htp_context * ctx, const struct htp_opbatch_r
 
     mdev_group_init(ctx, req);
 
+    if (htp_thread_mode >= 4) {
+        qurt_hvx_lock(QURT_HVX_MODE_128B);
+    }
     work_queue_wakeup(ctx->hvx_queue);
     if (ctx->hmx_queue) {
         hmx_queue_wakeup(ctx->hmx_queue);
@@ -1498,6 +1502,9 @@ static void process_opbatch(struct htp_context * ctx, const struct htp_opbatch_r
     htp_trace_event_stop(&ctx->trace[0], HTP_TRACE_EVT_L2FLUSH, 0);
 
     htp_mdev_group_barrier(octx);
+    if (htp_thread_mode >= 4) {
+        qurt_hvx_unlock();
+    }
 
     profile_stop(HTP_PROF_BASIC, &batch_prof);
 
