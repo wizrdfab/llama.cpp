@@ -4662,7 +4662,7 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
             test_cases.emplace_back(new test_mul_mat_branches(GGML_TYPE_Q4_K, n, pattern));
         }
     }
-    for (int64_t n = 1; n <= 5; ++n) {
+    for (int64_t n = 1; n <= 8; ++n) {
         test_cases.emplace_back(new test_mul_mat_shared_src(GGML_TYPE_Q4_K, GGML_TYPE_Q4_K, 3072, 10752, 10752, n));
         test_cases.emplace_back(new test_mul_mat_shared_src(GGML_TYPE_Q6_K, GGML_TYPE_Q6_K, 3072,  6144,  1024, n));
         test_cases.emplace_back(new test_mul_mat_shared_src(GGML_TYPE_Q6_K, GGML_TYPE_Q6_K, 2560,  9216,  9216, n));

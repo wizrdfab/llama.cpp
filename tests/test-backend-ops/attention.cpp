@@ -1693,13 +1693,14 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
 
     // asymmetric head_dim (hsk != hsv) with one or both sides not 64-aligned
     // a few tokens over a Q8_0 KV cache
-    for (int64_t nb = 1; nb <= 5; ++nb) {
+    for (int64_t nb = 1; nb <= 8; ++nb) {
         test_cases.emplace_back(new test_flash_attn_ext_decode(128, 8, 6, 2048, 1883, nb));
         test_cases.emplace_back(new test_flash_attn_ext_decode(256, 4, 4, 1024,  900, nb));
         test_cases.emplace_back(new test_flash_attn_ext_decode(128, 8, 2,  300,  300, nb));
         test_cases.emplace_back(new test_flash_attn_ext_decode(256, 1, 1,  256,   17, nb));
     }
     test_cases.emplace_back(new test_flash_attn_ext_decode(128, 8, 6, 12288, 12000, 4));
+    test_cases.emplace_back(new test_flash_attn_ext_decode(128, 8, 6, 12288, 12000, 8));
     test_cases.emplace_back(new test_flash_attn_ext_decode(256, 4, 4, 16384, 16000, 4));
     test_cases.emplace_back(new test_flash_attn_ext_decode(128, 3, 6,   64,     4, 4));
 
@@ -2303,7 +2304,7 @@ void add_perf_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
 
     // a few tokens over a Q8_0 KV cache
     for (int64_t kv : { 2048, 8192 }) {
-        for (int64_t nb : { 1, 2, 4 }) {
+        for (int64_t nb : { 1, 2, 4, 8 }) {
             test_cases.emplace_back(new test_flash_attn_ext_decode(128, 8, 6, kv, kv - 100, nb));
             test_cases.emplace_back(new test_flash_attn_ext_decode(256, 4, 4, kv, kv - 100, nb));
         }

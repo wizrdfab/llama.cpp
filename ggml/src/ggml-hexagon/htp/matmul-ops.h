@@ -326,6 +326,19 @@ static inline enum htp_mm_hvx_act_format htp_mm_get_hvx_act_format(int weight_ty
     return HTP_MM_HVX_ACT_Q8_0;
 }
 
+// Up to this many rows HVX streams the weights once for all of them (see hvx-mm-kernels-few.h), which is faster than HMX
+static inline uint32_t htp_mm_hvx_max_nrows(int wtype) {
+    switch (wtype) {
+        case HTP_TYPE_Q4_1:
+        case HTP_TYPE_Q4_K:
+        case HTP_TYPE_Q5_1:
+        case HTP_TYPE_Q5_K:
+        case HTP_TYPE_Q6_K:
+        case HTP_TYPE_Q8_0: return 8;
+        default:            return HTP_MM_HMX_MIN_NROWS;
+    }
+}
+
 static inline bool htp_mm_hvx_is_packed_tile_type(int wtype) {
     return wtype == HTP_TYPE_Q4_0   ||
            wtype == HTP_TYPE_IQ4_NL ||

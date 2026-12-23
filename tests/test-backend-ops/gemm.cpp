@@ -1177,7 +1177,7 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     }
 
     // a few rows through the matrices of a whole model layer (speculative verification)
-    for (int n = 1; n <= 5; ++n) {
+    for (int n = 1; n <= 9; ++n) {
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q5_K, GGML_TYPE_F32,  3072, n, 10752, { 1, 1 }, { 1, 1 }));
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q6_K, GGML_TYPE_F32,  3072, n,  6144, { 1, 1 }, { 1, 1 }));
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q6_K, GGML_TYPE_F32,  2560, n,  9216, { 1, 1 }, { 1, 1 }));

@@ -6116,7 +6116,7 @@ static void fa_few_thread(const htp_thread_t * th, unsigned int nth, unsigned in
     }
 }
 
-// 1..4 tokens over a Q8_0 KV cache, see hvx-fa-few.h. Returns false if the op needs one of the other paths.
+// 1..8 tokens (in groups of 4) over a Q8_0 KV cache, see hvx-fa-few.h. Returns false if the op needs one of the other paths.
 static bool flash_attn_ext_few(struct htp_ops_context * octx) {
     const struct htp_fa_kernel_params * kparams = (const struct htp_fa_kernel_params *) octx->kernel_params;
     const struct htp_tensor * q    = octx->src[0];
@@ -6128,7 +6128,7 @@ static bool flash_attn_ext_few(struct htp_ops_context * octx) {
     const uint32_t n_tokens = q->ne[1];
     const uint32_t n_kv     = k->ne[1];
     const uint32_t dk = k->ne[0], dv = v->ne[0];
-    if (n_tokens > 4 || octx->src[4] || kparams->max_bias != 0.0f || kparams->logit_softcap != 0.0f ||
+    if (n_tokens > 8 || octx->src[4] || kparams->max_bias != 0.0f || kparams->logit_softcap != 0.0f ||
         (kparams->flags & HTP_FA_FLAG_INDEXED_BIAS) || octx->ctx->mdev.count > 1) {
         return false;
     }
@@ -6144,21 +6144,21 @@ static bool flash_attn_ext_few(struct htp_ops_context * octx) {
     const uint32_t n_heads  = kparams->G;
     const uint32_t n_blocks = (n_kv + FA_FEW_BLOCK - 1) / FA_FEW_BLOCK;
     const uint32_t n64      = n_blocks * 2;
-    if (n_heads * n_tokens > FA_FEW_MAX_Q) {
+    if (n_heads * MIN(n_tokens, 4) > FA_FEW_MAX_Q) {
         return false;
     }
 
     const uint32_t n_hvx     = octx->ctx->n_hvx;
-    const size_t   mask_size = (size_t) n_tokens * n64 * 128;
+    const size_t   mask_size = (size_t) MIN(n_tokens, 4) * n64 * 128;
+    struct htp_tensor q_t = *q, dst_t = *dst; // the tokens of a group
     struct fa_few_context ctx = {
-        .q = q, .k = k, .v = v, .dst = dst,
-        .n_tokens     = n_tokens,
+        .q = &q_t, .k = k, .v = v, .dst = &dst_t,
         .n_heads      = n_heads,
         .n_blocks     = n_blocks,
         .scale        = kparams->kernel_type == HTP_FA_KERNEL_HVX ? kparams->scale * EXP_LOG2E_F : kparams->scale,
         .v_cap        = (const HVX_Vector *) octx->ctx->vtcm_base,
         .vtcm         = octx->ctx->vtcm_base + mask_size,
-        .vtcm_per_hvx = fa_few_vtcm_size(dk, dv, n_heads * n_tokens, n_blocks),
+        .vtcm_per_hvx = fa_few_vtcm_size(dk, dv, n_heads * MIN(n_tokens, 4), n_blocks),
         .ddr          = (struct fa_few_ddr *) fa_get_ddr_spad(octx, sizeof(struct fa_few_ddr) * n_hvx),
     };
     if (!ctx.ddr || mask_size + ctx.vtcm_per_hvx * n_hvx > octx->ctx->vtcm_size) {
@@ -6166,19 +6166,25 @@ static bool flash_attn_ext_few(struct htp_ops_context * octx) {
     }
 
     HVX_Vector * v_cap = (HVX_Vector *) octx->ctx->vtcm_base;
-    if (mask) {
-        dma_queue * dma_q = octx->ctx->dma[0];
-        dma_queue_push(dma_q, dma_make_data(v_cap, mask->data), n64 * 128, mask->nb[1], n_kv * sizeof(__fp16), n_tokens);
-        dma_queue_pop(dma_q);
-    } else {
-        for (uint32_t i = 0; i < n_tokens * n64; i++) {
-            v_cap[i] = Q6_V_vzero();
+    for (uint32_t t0 = 0; t0 < n_tokens; t0 += 4) {
+        ctx.n_tokens = MIN(n_tokens - t0, 4);
+        q_t.data     = q->data   + (uint64_t) t0 * q->nb[1];
+        dst_t.data   = dst->data + (uint64_t) t0 * dst->nb[2];
+        if (mask) {
+            dma_queue * dma_q = octx->ctx->dma[0];
+            dma_queue_push(dma_q, dma_make_data(v_cap, mask->data + (uint64_t) t0 * mask->nb[1]), n64 * 128, mask->nb[1],
+                           n_kv * sizeof(__fp16), ctx.n_tokens);
+            dma_queue_pop(dma_q);
+        } else {
+            for (uint32_t i = 0; i < ctx.n_tokens * n64; i++) {
+                v_cap[i] = Q6_V_vzero();
+            }
         }
+        if (!fa_few_prep_mask(v_cap, ctx.n_tokens, n64, n_kv)) {
+            return false; // the other paths compute all tokens again
+        }
+        work_queue_run(octx->ctx->hvx_queue, fa_few_thread, &ctx, n_hvx);
     }
-    if (!fa_few_prep_mask(v_cap, n_tokens, n64, n_kv)) {
-        return false;
-    }
-    work_queue_run(octx->ctx->hvx_queue, fa_few_thread, &ctx, n_hvx);
     return true;
 }
 

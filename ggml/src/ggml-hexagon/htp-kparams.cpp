@@ -762,7 +762,7 @@ static bool htp_matmul_is_hmx_eligible(
     }
 
     const int m = is_matmul_id ? ne12 : ne11;
-    if (m <= HTP_MM_HMX_MIN_NROWS) {
+    if (m <= (int) (is_matmul_id ? HTP_MM_HMX_MIN_NROWS : htp_mm_hvx_max_nrows(wtype))) {
         return false;
     }
 
@@ -1068,7 +1068,7 @@ static void htp_kparams_solve_hvx_mm(
                                       ? HTP_MM_KERNEL_HVX_QUANT_BLOCK : HTP_MM_KERNEL_HVX_QUANT_ROW;
 
                 struct htp_mm_hvx_vtcm_layout L;
-                uint32_t max_prefetch    = (src1_nrows > HTP_MM_HMX_MIN_NROWS) ? 2 : 16;
+                uint32_t max_prefetch    = (src1_nrows > (int) htp_mm_hvx_max_nrows(wtype)) ? 2 : 16;
                 uint32_t best_n_prefetch = 2;
                 for (uint32_t d = max_prefetch; d >= 2; d /= 2) {
                     htp_mm_hvx_vtcm_layout_build_ex(
@@ -1506,7 +1506,7 @@ static bool htp_kparams_solve_mmnx(
         const size_t  dst_row_size  = (size_t) src0->ne[1] * sizeof(float);
         const size_t  norm_size     = norm_len ? htp_mm_fused_norm_vtcm_bytes(norm_len) : 0;
 
-        const uint32_t max_prefetch = (act_nrows > HTP_MM_HMX_MIN_NROWS) ? 2 : 16;
+        const uint32_t max_prefetch = (act_nrows > htp_mm_hvx_max_nrows(wtype)) ? 2 : 16;
         uint32_t best_n_prefetch = 2;
         for (uint32_t d = max_prefetch; d >= 2; d /= 2) {
             struct htp_mm_hvx_vtcm_layout L;
