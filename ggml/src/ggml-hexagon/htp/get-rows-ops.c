@@ -9,6 +9,7 @@
 #include "ggml-common.h"
 #include "hex-common.h"
 #include "dma-queue.h"
+#include "compact-k.h"
 #include "dma-pipeline.h"
 #include "htp-ctx.h"
 #include "htp-ops.h"
@@ -404,13 +405,16 @@ static bool get_rows_tiled_next_task(void * ctx, struct dma_pipe_task * task) {
 static void get_rows_tiled_push_in(dma_queue * dma_q, void * ctx, const struct dma_pipe_task * task, void * in_spad) {
     struct get_rows_tiled_pipe_state * s = (struct get_rows_tiled_pipe_state *) ctx;
     struct get_rows_tiled_task t = get_rows_tiled_calc_task(s->octx, s->grctx, task->row, s->n_k_tiles, s->tile_size);
-    dma_queue_push(dma_q, dma_make_data(in_spad, t.tile_src_base),
-                   s->tile_stride, s->tile_size, s->tile_size, s->n_k_tiles);
+    htp_mm_push_weight(dma_q, dma_make_data(in_spad, t.tile_src_base),
+                       s->tile_stride, s->tile_size, s->n_k_tiles, s->octx->src[0]->type, s->n_k_tiles);
 }
 
 static void get_rows_tiled_compute(void * ctx, const struct dma_pipe_task * task, void * out_spad, void * in_spad) {
     struct get_rows_tiled_pipe_state * s = (struct get_rows_tiled_pipe_state *) ctx;
     struct get_rows_tiled_task t = get_rows_tiled_calc_task(s->octx, s->grctx, task->row, s->n_k_tiles, s->tile_size);
+    if (htp_type_is_compact_k(s->octx->src[0]->type)) {
+        compact_k_expand(s->octx->src[0]->type, (uint8_t *) in_spad, s->tile_stride, 0, s->n_k_tiles / 8);
+    }
     s->compute_tiled(out_spad, (const uint8_t *) in_spad, s->n_k_tiles, s->tile_stride, t.row);
 }
 

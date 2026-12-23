@@ -2172,9 +2172,6 @@ static bool htp_kparams_solve_repeat_get_rows(
     }
 
     const bool tiled = ggml_hexagon_tensor_is_tiled(src0);
-    if (tiled && htp_type_is_compact_k((int) src0->type)) {
-        return false;
-    }
 
     if (src0->type == GGML_TYPE_I32) {
         if (dst->type != GGML_TYPE_I32 || tiled) {
