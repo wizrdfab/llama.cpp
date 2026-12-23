@@ -911,8 +911,8 @@ static void repack_q6_K_tiled(ggml_tensor * t, const void * data, size_t offset,
 #endif
             }
             for (int sb = 0; sb < n_k_tiles / 8; sb++) {
-                for (int w = 0; w < 4; w++) {
-                    memcpy(scales + (size_t) sb * 512 + w * 128 + row * 4, src_row[sb].scales + w * 4, 4);
+                for (int i = 0; i < 16; i++) {
+                    scales[(size_t) sb * 512 + i * 32 + row] = (uint8_t) src_row[sb].scales[i];
                 }
                 d[(size_t) sb * 32 + row] = src_row[sb].d;
             }
@@ -948,8 +948,8 @@ static void repack_tiled_q6_K(void * data, const ggml_tensor * t, size_t offset,
                     }
                 }
             }
-            for (int w = 0; w < 4; w++) {
-                memcpy(b->scales + w * 4, scales + (size_t) sb * 512 + w * 128 + row * 4, 4);
+            for (int i = 0; i < 16; i++) {
+                b->scales[i] = (int8_t) scales[(size_t) sb * 512 + i * 32 + row];
             }
             b->d = d[(size_t) sb * 32 + row];
         });

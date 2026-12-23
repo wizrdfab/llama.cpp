@@ -145,29 +145,6 @@ typedef struct {
     uint32_t                      w_scale_ct_stride;
 } hmx_w8a8_rescale_weight_params_t;
 
-typedef struct {
-    uint8_t * tiles;
-    uint32_t  stride;
-    uint32_t  n_k_tiles;
-    uint32_t  n_units; // tile-rows x super-blocks
-    int       weight_type;
-} hmx_w8a8_compact_k_state_t;
-
-static void hmx_w8a8_compact_k_expand_worker(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
-    (void) th;
-    const hmx_w8a8_compact_k_state_t * st = (const hmx_w8a8_compact_k_state_t *) data;
-    const uint32_t n_sb = st->n_k_tiles / 8;
-    uint32_t       u    = st->n_units * i / n;
-    const uint32_t end  = st->n_units * (i + 1) / n;
-    while (u < end) {
-        const uint32_t ct = u / n_sb;
-        const uint32_t sb = u - ct * n_sb;
-        const uint32_t ne = hex_smin(n_sb, sb + end - u);
-        compact_k_expand(st->weight_type, st->tiles + (size_t) ct * st->n_k_tiles * st->stride, st->stride, sb, ne);
-        u += ne - sb;
-    }
-}
-
 static void hmx_w8a8_rescale_weight_chunk(
         struct htp_ops_context * octx,
         const hmx_w8a8_rescale_weight_params_t * p) {
@@ -178,17 +155,6 @@ static void hmx_w8a8_rescale_weight_chunk(
     const uint32_t n_tot_units = n_col_tiles * p->n_groups;
     if (n_tot_units == 0) {
         return;
-    }
-
-    if (htp_type_is_compact_k(p->weight_type)) {
-        hmx_w8a8_compact_k_state_t st = {
-            .tiles       = (uint8_t *) (uintptr_t) p->src_raw,
-            .stride      = p->aligned_tile_size,
-            .n_k_tiles   = n_k_tiles,
-            .n_units     = n_col_tiles * (n_k_tiles / 8),
-            .weight_type = p->weight_type,
-        };
-        work_queue_run(octx->ctx->hvx_queue, hmx_w8a8_compact_k_expand_worker, &st, (int) hex_smin(st.n_units, n_hvx));
     }
 
     const uint32_t n_tasks      = hex_smin(n_tot_units, n_hvx);
@@ -214,6 +180,7 @@ static void hmx_w8a8_rescale_weight_chunk(
     state.aligned_tile_size = p->aligned_tile_size;
     state.raw_shift         = (p->weight_type == HTP_TYPE_Q1_0) ? 2u
                             : ((p->weight_type == HTP_TYPE_Q2_0) ? 1u : 0u);
+    state.weight_type       = p->weight_type;
     state.n_tot_units       = n_tot_units;
     state.n_units_base      = n_units_base;
     state.n_units_rem       = n_units_rem;

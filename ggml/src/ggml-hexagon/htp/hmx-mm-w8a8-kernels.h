@@ -56,6 +56,7 @@ typedef struct {
     struct fastdiv_values                  n_groups_div;
     struct fastdiv_values                  n_groups_m1_div;
     int_weight_rescale_worker_partials_t * partials;
+    int32_t                                 weight_type;
 } int_weight_rescale_state_t;
 
 static const uint8_t __attribute__((aligned(VLEN))) kvalues_mxfp4_x8_lut[128] = {
@@ -1876,6 +1877,9 @@ static inline void rescale_int_weight_unit(
     float *      dst_scales = state->dst_scales_base + (size_t) u * 32;
     HVX_Vector * bias_out   = (HVX_Vector *) (state->dst_bias_base + (size_t) u * (2 * HTP_MM_HMX_BIAS_BANK_SIZE));
 
+    if (htp_type_is_compact_k(state->weight_type)) {
+        compact_k_expand(state->weight_type, (uint8_t *) (uintptr_t) src_base, aligned_tile_size, 0, tiles_in_group / 8);
+    }
     fn(src_base, dst_wt, dst_scales, bias_out, tiles_in_group, dst_tile_stride);
     if (state->w_scale) {
         HVX_Vector v_ws = hvx_vmem(state->w_scale + (size_t) ct * state->w_scale_ct_stride);

@@ -9,8 +9,8 @@
 // A tile-row in DDR, T = K / 32 tiles, S = K / 256 super-blocks:
 //   T x nibbles (512), Q6_K: with the high bit pairs (768)
 //   T x plane of the 5th bits (128), Q5_K only
-//   S x 4 vectors with the scale bytes, one word per row. Q4_K / Q5_K: the 12 bytes of ggml, then d and -dmin (fp16).
-//       Q6_K: the 16 int8 scales
+//   S x 4 vectors with the scales of a super-block. Q4_K / Q5_K: one word per row, the 12 bytes of ggml, then d and -dmin
+//       (fp16). Q6_K: 32 rows of the first int8 scale, 32 rows of the second one, .. (16 scales)
 //   S x 32 d (fp16), Q6_K only
 
 #include "dma-queue.h"
@@ -99,13 +99,13 @@ static inline void compact_k_expand_q6(uint8_t * restrict tiles, uint32_t stride
     for (uint8_t * restrict p = tiles + (size_t) sb * 8 * stride + 768; sb < sb_end; sb++, p += (size_t) 8 * stride) {
         const HVX_Vector v_d0 = hvx_vmem(p + stride);
         const HVX_Vector v_d  = Q6_V_vmux_QVV(q_lo, v_d0, Q6_V_vror_VR(v_d0, 64));
+        // k 0..15 and k 16..31 of two tiles each. All loads come first, so that the compiler can overlap the rest.
+        const HVX_VectorPair v_x[4] = { Q6_Wh_vunpack_Vb(hvx_vmem(p + 0 * stride)), Q6_Wh_vunpack_Vb(hvx_vmem(p + 2 * stride)),
+                                        Q6_Wh_vunpack_Vb(hvx_vmem(p + 4 * stride)), Q6_Wh_vunpack_Vb(hvx_vmem(p + 6 * stride)) };
         #pragma unroll
         for (uint32_t w = 0; w < 4; w++) {
-            // the bytes of the words, 32 x byte 0, then 1, 2 and 3: k 0..15 and k 16..31 of two tiles
-            const HVX_Vector     v_b = Q6_Vb_vdeal_Vb(Q6_Vb_vdeal_Vb(hvx_vmem(p + (size_t) w * 2 * stride)));
-            const HVX_VectorPair v_x = Q6_Wh_vunpack_Vb(v_b);
-            hvx_vmem(p + (size_t) (2 * w + 0) * stride) = compact_k_mul(Q6_V_lo_W(v_x), v_d);
-            hvx_vmem(p + (size_t) (2 * w + 1) * stride) = compact_k_mul(Q6_V_hi_W(v_x), v_d);
+            hvx_vmem(p + (size_t) (2 * w + 0) * stride) = compact_k_mul(Q6_V_lo_W(v_x[w]), v_d);
+            hvx_vmem(p + (size_t) (2 * w + 1) * stride) = compact_k_mul(Q6_V_hi_W(v_x[w]), v_d);
         }
     }
 }
