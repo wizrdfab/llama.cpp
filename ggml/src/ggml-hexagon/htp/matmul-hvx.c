@@ -1049,13 +1049,13 @@ static void hvx_mm_few_quantize(const htp_thread_t * th, unsigned int nth, unsig
     htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_A_QUANT, mmctx->quant_ib_first[ith]);
 }
 
-// Load and quantize a few activation rows to compact tiles. All rows are then computed in one pass, even if the VTCM
+// Load and quantize a few activation rows (from m_start on) to compact tiles. All rows are then computed in one pass, even if the VTCM
 // has room for the tiled activations of m_chunk rows only. Returns false if the tiled ones have to be used. The compact
 // tiles stay in the DDR scratchpad: the caller restores its mark when the op is done.
 static bool hvx_mm_few_prepare(struct htp_mm_context * mmctx, const struct htp_mm_kernel_params * kparams,
-                               const struct htp_mm_hvx_vtcm_layout * L, uint32_t n_weights, uint32_t act_nrows) {
+                               const struct htp_mm_hvx_vtcm_layout * L, uint32_t n_weights, uint32_t m_start, uint32_t act_nrows) {
     struct htp_ops_context * octx = mmctx->octx;
-    if (act_nrows < 2 || act_nrows > HVX_MM_STREAM_MAX_NROWS) {
+    if (act_nrows > HVX_MM_STREAM_MAX_NROWS) {
         return false;
     }
     for (uint32_t p = 0; p < n_weights; ++p) {
@@ -1096,8 +1096,8 @@ static bool hvx_mm_few_prepare(struct htp_mm_context * mmctx, const struct htp_m
         mmctx->quant_c[ith]        = ib_first % nb;
     }
 
-    hvx_mm_transfer_act(octx, kparams, mmctx->act, mmctx->vtcm_act_raw, mmctx->vtcm_act_raw_stride, 0, act_nrows);
-    hvx_mm_prep_norm(octx, kparams, mmctx, mmctx->vtcm_act_raw, mmctx->vtcm_act_raw_stride, 0, act_nrows);
+    hvx_mm_transfer_act(octx, kparams, mmctx->act, mmctx->vtcm_act_raw, mmctx->vtcm_act_raw_stride, m_start, act_nrows);
+    hvx_mm_prep_norm(octx, kparams, mmctx, mmctx->vtcm_act_raw, mmctx->vtcm_act_raw_stride, m_start, act_nrows);
     work_queue_run(octx->ctx->hvx_queue, hvx_mm_few_quantize, mmctx, n_tasks);
     return true;
 }
@@ -2271,12 +2271,25 @@ int hvx_mm_matmul(struct htp_ops_context * octx) {
     htp_trace_event_stop(tr, HTP_TRACE_EVT_INIT, 0);
 
     const size_t spad_mark = octx->ddr_spad_used;
-    if (matmul_task_func == hvx_mm_2d_tiled && hvx_mm_few_prepare(mmctx, kparams, &L, 1, act_nrows)) {
-        mmctx->cur_m_start = 0;
-        mmctx->cur_m_rows  = act_nrows;
-        work_queue_run(octx->ctx->hvx_queue, matmul_task_func, mmctx, octx->n_hvx);
-        htp_ddr_spad_restore(octx, spad_mark);
-        return HTP_STATUS_OK;
+    if (matmul_task_func == hvx_mm_2d_tiled && act_nrows > 1) {
+        // Many rows (the HMX kernels did not fit the VTCM) in groups: streaming the weights once per group is much faster than
+        // the tiled activations
+        const uint32_t n_group = act_nrows <= HVX_MM_STREAM_MAX_NROWS ? act_nrows : 2 * HVX_MM_FEW_NROWS;
+        uint32_t m_start = 0;
+        for (; m_start < act_nrows; m_start += n_group) {
+            const uint32_t cur_m_rows = MIN(act_nrows - m_start, n_group);
+            if (!hvx_mm_few_prepare(mmctx, kparams, &L, 1, m_start, cur_m_rows)) {
+                break;
+            }
+            mmctx->cur_m_start = m_start;
+            mmctx->cur_m_rows  = cur_m_rows;
+            work_queue_run(octx->ctx->hvx_queue, matmul_task_func, mmctx, octx->n_hvx);
+            htp_ddr_spad_restore(octx, spad_mark);
+        }
+        if (m_start >= act_nrows) {
+            return HTP_STATUS_OK;
+        }
+        mmctx->few_act = NULL;
     }
 
     if (kparams->m_chunk > 0 && (uint32_t) kparams->m_chunk < act_nrows) {
@@ -2807,7 +2820,7 @@ int hvx_mm_matmul_nx(struct htp_ops_context * octx) {
     htp_trace_event_stop(tr, HTP_TRACE_EVT_INIT, 0);
 
     const size_t spad_mark = octx->ddr_spad_used;
-    if (hvx_mm_few_prepare(mmctx, kparams, &L, n_weights, act_nrows)) {
+    if (act_nrows > 1 && hvx_mm_few_prepare(mmctx, kparams, &L, n_weights, 0, act_nrows)) {
         // the compact activations are ready
     } else if (quant_task_func) {
         hvx_mm_transfer_act(octx, kparams, act, mmctx->vtcm_act_raw, mmctx->vtcm_act_raw_stride, 0, act_nrows);
