@@ -614,7 +614,7 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
     // Cache the original FastRPC thread priority, then calculate compute priority
     int fastrpc_tid  = qurt_thread_get_id();
     int fastrpc_prio = qurt_thread_get_priority(fastrpc_tid);
-    int main_prio    = fastrpc_prio - 10;
+    int main_prio    = fastrpc_prio - ((htp_thread_mode & 256) ? 90 : 10);
     if (main_prio < 1) main_prio = 1;
 
     dspqueue_t dsp_queue = NULL;
