@@ -67,12 +67,15 @@ static void work_queue_thread(void * context) {
 
         unsigned int n = seqn & 0xffu;
         if (id < n) {
-            if (htp_thread_mode >= 4 && !locked) {
+            if ((htp_thread_mode & 4) && !locked) {
                 locked = qurt_hvx_lock(QURT_HVX_MODE_128B) == QURT_EOK;
             }
             q->func(&me->th, n, id, q->data);
         }
 
+        if (htp_thread_mode & 32) {
+            asm volatile("syncht" ::: "memory");
+        }
         atomic_fetch_sub_explicit(&q->barrier, 1, memory_order_release);
     }
 
@@ -107,6 +110,9 @@ bool work_queue_run(work_queue_t q, work_queue_func_t func, void * data, unsigne
 
     // main thread runs job #0
     func(&q->context[0].th, n, 0, data);
+    if (htp_thread_mode & 32) {
+        asm volatile("syncht" ::: "memory");
+    }
 
     while (atomic_load_explicit(&q->barrier, memory_order_relaxed) > 0) {
         hex_pause();

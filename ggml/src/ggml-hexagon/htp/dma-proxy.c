@@ -30,6 +30,9 @@ static bool __attribute__((noinline)) dma_proxy_reap_completed(dma_proxy_t p, bo
             }
         }
         const bool part = r->data[r->pop_idx].src == DMA_SRC_PART; // the last part completes the entry
+        if (htp_thread_mode & 16) {
+            asm volatile("syncht" ::: "memory");
+        }
         dma_ring_pop_nowait(r);
         if (part) {
             continue;

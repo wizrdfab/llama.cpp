@@ -1457,7 +1457,7 @@ static void process_opbatch(struct htp_context * ctx, const struct htp_opbatch_r
 
     mdev_group_init(ctx, req);
 
-    if (htp_thread_mode >= 4) {
+    if (htp_thread_mode & 4) {
         qurt_hvx_lock(QURT_HVX_MODE_128B);
     }
     work_queue_wakeup(ctx->hvx_queue);
@@ -1502,7 +1502,7 @@ static void process_opbatch(struct htp_context * ctx, const struct htp_opbatch_r
     htp_trace_event_stop(&ctx->trace[0], HTP_TRACE_EVT_L2FLUSH, 0);
 
     htp_mdev_group_barrier(octx);
-    if (htp_thread_mode >= 4) {
+    if (htp_thread_mode & 4) {
         qurt_hvx_unlock();
     }
 
