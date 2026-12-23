@@ -15,6 +15,7 @@
 #include "ggml.h"
 #include "common.h"
 #include "tiled/tiled.h"
+#include "mul-mat-few.h"
 
 #if defined(_MSC_VER) || defined(__MINGW32__)
 #include <malloc.h> // using malloc.h with MSC/MINGW
@@ -1374,6 +1375,12 @@ void ggml_compute_forward_mul_mat(
 
     // If tiled is supported, it will execute the full op here and we return
     if (ggml_compute_forward_mul_mat_tiled(params, dst)) {
+        ggml_compute_forward_mul_mat_scale(params, dst);
+        return;
+    }
+
+    // same for a few rows of activations on Arm
+    if (ggml_compute_forward_mul_mat_few(params, dst)) {
         ggml_compute_forward_mul_mat_scale(params, dst);
         return;
     }
@@ -3090,6 +3097,8 @@ struct ggml_cplan ggml_graph_plan(
                         // Workspace for tiled (see tiled.h)
                         cur = GGML_PAD(cur, 64);
                         cur += ggml_tiled_wdata_size(n_tasks, node);
+                        // or the activations packed for a few rows, instead of the ones above (see mul-mat-few.h)
+                        cur = MAX(cur, ggml_mul_mat_few_wdata_size(node));
                     } break;
                 case GGML_OP_MUL_MAT_ID:
                     {
