@@ -115,6 +115,7 @@ typedef struct {
 #define DMA_MAX_2D_STRIDE      DMA_MAX_STRIDE_24B
 #endif
 
+#define HTP_DMA_QUEUE_CAPACITY 1024u          // descriptors in the ring of a thread, see HTP_MM_COMPACT_K_MAX_COL_TILES
 #define DMA_FALLBACK_CAPACITY  16u            // descriptors in secondary fallback ring
 
 typedef struct dma_ring_s dma_ring;
@@ -296,11 +297,23 @@ static inline bool dma_ring_push_single_contig(dma_ring * r, dma_data ddata, siz
 }
 #endif
 
+// src of a descriptor that is only a part of the queue entry which ends with the next one, see dma_queue_push_part()
+#define DMA_SRC_PART ((dma_addr_t) -1)
+
 static inline dma_data dma_ring_pop(dma_ring * r) {
     dma_data ddata = { 0 };
 
     if (r->push_idx == r->pop_idx) {
         return ddata;
+    }
+
+    while (__builtin_expect(r->data[r->pop_idx].src == DMA_SRC_PART, 0)) {
+        volatile dma_descriptor_2d * part = &r->desc[r->pop_idx];
+        while (!part->done) {
+            dmpoll();
+        }
+        htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
+        r->pop_idx = (r->pop_idx + 1) & r->idx_mask;
     }
 
     ddata = r->data[r->pop_idx];
@@ -411,6 +424,28 @@ static inline bool dma_queue_push(dma_queue * q, dma_data ddata, size_t dst_stri
         return dma_queue_push_fallback_2d(q, ddata, dst_stride, src_stride, row_size, nrows);
     }
     return dma_queue_push_fallback_1d(q, ddata, dst_stride, src_stride, row_size, nrows);
+}
+
+// Several transfers as one queue entry: dma_queue_push_part() for all but the last one, then dma_queue_push_last(). One
+// dma_queue_pop() waits for all of them and returns the ddata given to dma_queue_push_last().
+static inline bool dma_queue_push_part(dma_queue * q, dma_data ddata, size_t dst_stride, size_t src_stride, size_t row_size, size_t nrows) {
+    dma_ring * r = q->ring0;
+    const uint32_t idx = r->push_idx;
+    if (!dma_ring_push_single_2d(r, ddata, dst_stride, src_stride, row_size, nrows)) {
+        return false;
+    }
+    r->data[idx].src = DMA_SRC_PART;
+    return true;
+}
+
+static inline bool dma_queue_push_last(dma_queue * q, dma_data ddata, size_t dst_stride, size_t src_stride, size_t row_size, size_t nrows, dma_data entry) {
+    dma_ring * r = q->ring0;
+    const uint32_t idx = r->push_idx;
+    if (!dma_ring_push_single_2d(r, ddata, dst_stride, src_stride, row_size, nrows)) {
+        return false;
+    }
+    r->data[idx] = entry;
+    return true;
 }
 
 static inline void dma_sync_read(dma_queue * dma_q, void * dst, dma_addr_t src, size_t bytes) {

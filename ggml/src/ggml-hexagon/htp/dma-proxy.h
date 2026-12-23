@@ -10,6 +10,7 @@
 #include <qurt_futex.h>
 #include <HAP_farf.h>
 
+#include "compact-k.h"
 #include "dma-queue.h"
 #include "hex-utils.h"
 #include "htp-thread.h"
@@ -31,6 +32,8 @@ struct dma_proxy_desc {
     uint32_t src_stride;
     uint32_t row_size;
     uint32_t nrows;
+    int      weight_type; // n_k_tiles > 0: weights, see htp_mm_push_weight()
+    uint32_t n_k_tiles;
 };
 
 struct dma_proxy_s {
@@ -61,19 +64,14 @@ static inline bool dma_proxy_empty(dma_proxy_t p) {
     return p->idx_pop == atomic_load_explicit(&p->idx_write, memory_order_relaxed);
 }
 
-static inline bool dma_proxy_push(dma_proxy_t p, dma_data ddata, size_t dst_stride, size_t src_stride, size_t row_size, size_t nrows) {
+static inline bool dma_proxy_push_desc(dma_proxy_t p, const struct dma_proxy_desc * desc) {
     uint32_t iw = atomic_load_explicit(&p->idx_write, memory_order_relaxed);
     if ((iw - p->idx_pop) >= p->capacity) {
         FARF(HIGH, "dma-proxy-push: queue is full\n");
         return false;
     }
 
-    struct dma_proxy_desc * d = &p->desc[iw & p->idx_mask];
-    d->ddata      = ddata;
-    d->dst_stride = (uint32_t) dst_stride;
-    d->src_stride = (uint32_t) src_stride;
-    d->row_size   = (uint32_t) row_size;
-    d->nrows      = (uint32_t) nrows;
+    p->desc[iw & p->idx_mask] = *desc;
 
     atomic_store_explicit(&p->idx_write, iw + 1, memory_order_release);
 
@@ -83,6 +81,24 @@ static inline bool dma_proxy_push(dma_proxy_t p, dma_data ddata, size_t dst_stri
     qurt_futex_wake(&p->seqn, 1);
 
     return true;
+}
+
+static inline bool dma_proxy_push(dma_proxy_t p, dma_data ddata, size_t dst_stride, size_t src_stride, size_t row_size, size_t nrows) {
+    const struct dma_proxy_desc d = {
+        .ddata = ddata, .dst_stride = (uint32_t) dst_stride, .src_stride = (uint32_t) src_stride,
+        .row_size = (uint32_t) row_size, .nrows = (uint32_t) nrows,
+    };
+    return dma_proxy_push_desc(p, &d);
+}
+
+// htp_mm_push_weight() in the background
+static inline bool dma_proxy_push_weight(dma_proxy_t p, dma_data ddata, uint32_t aligned_tile_size, uint32_t tile_size,
+                                         uint32_t height, int type, uint32_t n_k_tiles) {
+    const struct dma_proxy_desc d = {
+        .ddata = ddata, .dst_stride = aligned_tile_size, .src_stride = tile_size,
+        .row_size = tile_size, .nrows = height, .weight_type = type, .n_k_tiles = n_k_tiles,
+    };
+    return dma_proxy_push_desc(p, &d);
 }
 
 static inline dma_data dma_proxy_pop(dma_proxy_t p) {

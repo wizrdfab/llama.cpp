@@ -9,6 +9,7 @@
 #include <string.h>
 #include <stdatomic.h>
 
+#include "compact-k.h"
 #include "dma-queue.h"
 #include "hvx-utils.h"
 #include "hvx-dump.h"

@@ -15,6 +15,10 @@ extern "C" {
 
 // --- HMX Tile Constraints ---
 #define HTP_MM_HMX_TILE_N_COLS        32
+
+// Q4_K, Q5_K, Q6_K: column tiles of one HMX chunk. Fetching a tile-row takes up to 4 descriptors (see compact-k.h), and the
+// tile-rows of two chunks have to fit the DMA queue (HTP_DMA_QUEUE_CAPACITY)
+#define HTP_MM_COMPACT_K_MAX_COL_TILES 120u
 #define HTP_MM_HMX_TILE_N_ROWS        32
 #define HTP_MM_HMX_TILE_SIZE          (32 * 32 * sizeof(__fp16)) // 2048 bytes
 #define HTP_MM_HMX_TILE_N_ELMS        1024
@@ -1253,6 +1257,9 @@ static inline bool htp_mm_hmx_solve_2d_params_core(
         if (nc_cap > 512u && min_par_nc <= 512u) {
             nc_cap = 512u;
         }
+    }
+    if (htp_type_is_compact_k(wtype)) {
+        nc_cap = hex_smin(nc_cap, HTP_MM_COMPACT_K_MAX_COL_TILES * HTP_MM_HMX_TILE_N_COLS);
     }
     const size_t nc_hi = hex_align_down(hex_smin(nc_cap, usable / per_n_approx), HTP_MM_HMX_TILE_N_COLS);
     if (nc_hi < HTP_MM_HMX_TILE_N_COLS) {

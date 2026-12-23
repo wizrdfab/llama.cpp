@@ -675,7 +675,7 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
     size_t size_dma = 0;
     for (uint32_t i = 0; i < n_threads; i++) {
         size_dma  = hex_align_up(size_dma, dma_queue_alignof());
-        size_dma += dma_queue_sizeof(256);
+        size_dma += dma_queue_sizeof(HTP_DMA_QUEUE_CAPACITY);
     }
     offset = offset_dma + size_dma;
 
@@ -737,11 +737,11 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
 
     // Initialize DMA queues
     uint8_t * dma_ptr_curr = (uint8_t *) ((uintptr_t) block + offset_dma);
-    size_t size_dma_q = dma_queue_sizeof(256);
+    size_t size_dma_q = dma_queue_sizeof(HTP_DMA_QUEUE_CAPACITY);
 
     for (int i = 0; i < ctx->n_threads; i++) {
         dma_ptr_curr = (uint8_t *) hex_align_up((uintptr_t) dma_ptr_curr, dma_queue_alignof());
-        ctx->dma[i] = dma_queue_init(dma_ptr_curr, 256, &ctx->trace[i]);
+        ctx->dma[i] = dma_queue_init(dma_ptr_curr, HTP_DMA_QUEUE_CAPACITY, &ctx->trace[i]);
         dma_ptr_curr += size_dma_q;
     }
 

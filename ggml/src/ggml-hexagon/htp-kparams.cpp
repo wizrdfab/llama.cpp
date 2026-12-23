@@ -876,7 +876,9 @@ static bool htp_kparams_solve_hmx_mm(
 
     // unscaled NVFP4/F8_E4M3 weights can overflow FP16 HMX accumulation
     const bool has_fused_scale = (scale_size > 0);
-    if (needs_scale && !has_fused_scale && !htp_mm_kernel_is_hmx_w8a8(kernel_type)) {
+    // the FP16 kernels do not read the compact tile-rows of Q4_K, Q5_K and Q6_K (see htp/compact-k.h)
+    const bool f16_ok = !(needs_scale && !has_fused_scale) && !(is_tiled && htp_type_is_compact_k((int) wtype));
+    if (!f16_ok && !htp_mm_kernel_is_hmx_w8a8(kernel_type)) {
         return false;
     }
 
@@ -923,7 +925,7 @@ static bool htp_kparams_solve_hmx_mm(
         const uint8_t solve_ktype = htp_mm_kernel_is_hmx_w8a8(kernel_type) ? kernel_type : HTP_MM_KERNEL_HMX_F16_2D;
         if (is_glu) {
             if (!htp_mm_hmx_solve_2d_params_glu(solve_ktype, wtype, ne00_padded, ne01_padded, m_for_solver_padded, cost_m, n_hvx, pipeline, aligned_tile_size, res_out_elem_size, scale_size, norm_size, vtcm_budget, &m_chunk, &n_chunk, &act_hvx_selected, &vtcm_size)) {
-                if (htp_mm_kernel_is_hmx_w8a8(kernel_type) && !(needs_scale && !has_fused_scale)) {
+                if (htp_mm_kernel_is_hmx_w8a8(kernel_type) && f16_ok) {
                     kernel_type = HTP_MM_KERNEL_HMX_F16_2D;
                     if (!htp_mm_hmx_solve_2d_params_glu(HTP_MM_KERNEL_HMX_F16_2D, wtype, ne00_padded, ne01_padded, m_for_solver_padded, cost_m, n_hvx, pipeline, aligned_tile_size, res_out_elem_size, scale_size, norm_size, vtcm_budget, &m_chunk, &n_chunk, &act_hvx_selected, &vtcm_size)) {
                         return false;
@@ -938,7 +940,7 @@ static bool htp_kparams_solve_hmx_mm(
             if (pipeline && !bias_is_2d && htp_mm_kernel_is_hmx_w8a8(kernel_type) &&
                 htp_mm_hmx_solve_2d_params_ex_scaled(solve_ktype, wtype, ne00_padded, m_id_rows, ne01_padded, m_for_solver_padded, cost_m, n_hvx, /*pipeline=*/ false, is_matmul_id, aligned_tile_size, bias_size, scale_size, norm_size, res_in_elem_size, res_out_elem_size, vtcm_budget, &m_chunk, &n_chunk, &act_hvx_selected, &vtcm_size)) {
                 pipeline = false;
-            } else if (htp_mm_kernel_is_hmx_w8a8(kernel_type) && !(needs_scale && !has_fused_scale)) {
+            } else if (htp_mm_kernel_is_hmx_w8a8(kernel_type) && f16_ok) {
                 kernel_type = f16_kernel_type;
                 if (!htp_mm_hmx_solve_2d_params_ex_scaled(HTP_MM_KERNEL_HMX_F16_2D, wtype, ne00_padded, m_id_rows, ne01_padded, m_for_solver_padded, cost_m, n_hvx, pipeline, is_matmul_id, aligned_tile_size, bias_size, scale_size, norm_size, res_in_elem_size, res_out_elem_size, vtcm_budget, &m_chunk, &n_chunk, &act_hvx_selected, &vtcm_size)) {
                     return false;
@@ -2170,6 +2172,9 @@ static bool htp_kparams_solve_repeat_get_rows(
     }
 
     const bool tiled = ggml_hexagon_tensor_is_tiled(src0);
+    if (tiled && htp_type_is_compact_k((int) src0->type)) {
+        return false;
+    }
 
     if (src0->type == GGML_TYPE_I32) {
         if (dst->type != GGML_TYPE_I32 || tiled) {
@@ -6526,9 +6531,14 @@ static bool htp_kparams_solve_mm_node(
         if (!solved) {
             return false;
         }
-        if (kp->n_hmx > 0 && !htp_mm_kernel_is_hmx_w8a8(kp->kernel_type)) {
+        if (kp->n_hmx > 0) {
+            const bool w8a8 = htp_mm_kernel_is_hmx_w8a8(kp->kernel_type);
             for (size_t i = 0; i < n_w; ++i) {
-                if (ggml_needs_scale(tmp.inputs[i]->type) && !((scale_mask >> i) & 1u)) {
+                if (!w8a8 && ggml_needs_scale(tmp.inputs[i]->type) && !((scale_mask >> i) & 1u)) {
+                    return false;
+                }
+                if (is_tiled && htp_type_is_compact_k((int) tmp.inputs[i]->type) &&
+                    (!w8a8 || (uint32_t) kp->n_chunk > HTP_MM_COMPACT_K_MAX_COL_TILES * HTP_MM_HMX_TILE_N_COLS)) {
                     return false;
                 }
             }

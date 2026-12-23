@@ -34,9 +34,13 @@
 #define HTP_IQ2XXS_GRID_REGION          (HTP_IQ2XXS_GRID_COPIES * HTP_IQ2XXS_GRID_STRIDE)
 #define HTP_IQ2XXS_GRID_OFF             (HTP_IQ2XXS_NIBBLE_BYTES + HTP_IQ2XXS_LANE_OFF_BYTES)
 #define HTP_IQ2XXS_LUT_BYTES            ((HTP_IQ2XXS_GRID_OFF + HTP_IQ2XXS_GRID_REGION + 127) & ~127)
-#define HTP_TENSOR_TILE_SIZE_Q4_K   640
-#define HTP_TENSOR_TILE_SIZE_Q5_K   768
-#define HTP_TENSOR_TILE_SIZE_Q6_K   896
+// Q4_K, Q5_K, Q6_K: size in DDR, the same as the ggml blocks (see compact-k.h), and size of the tiles in VTCM
+#define HTP_TENSOR_TILE_SIZE_Q4_K   576
+#define HTP_TENSOR_TILE_SIZE_Q5_K   704
+#define HTP_TENSOR_TILE_SIZE_Q6_K   840
+#define HTP_TENSOR_TILE_PADDED_SIZE_Q4_K 640
+#define HTP_TENSOR_TILE_PADDED_SIZE_Q5_K 768
+#define HTP_TENSOR_TILE_PADDED_SIZE_Q6_K 896
 #define HTP_TENSOR_TILE_SIZE_Q3_K   512
 #define HTP_TENSOR_TILE_SIZE_Q2_K   336
 #define HTP_TENSOR_TILE_K_Q1_0      128
@@ -138,7 +142,17 @@ static inline uint32_t htp_tensor_get_tile_k(int type) {
     }
 }
 
+static inline bool htp_type_is_compact_k(int type) {
+    return type == HTP_TYPE_Q4_K || type == HTP_TYPE_Q5_K || type == HTP_TYPE_Q6_K;
+}
+
 static inline uint32_t htp_tensor_get_tile_padded_size(int type) {
+    switch (type) {
+        case HTP_TYPE_Q4_K: return HTP_TENSOR_TILE_PADDED_SIZE_Q4_K;
+        case HTP_TYPE_Q5_K: return HTP_TENSOR_TILE_PADDED_SIZE_Q5_K;
+        case HTP_TYPE_Q6_K: return HTP_TENSOR_TILE_PADDED_SIZE_Q6_K;
+        default:            break;
+    }
     // IQ2_XXS: the last 256 B of the padded tile are the vgather scratch of its vec-dot
     const uint32_t scratch = (type == HTP_TYPE_IQ2_XXS) ? HTP_TENSOR_TILE_SCRATCH_IQ2_XXS : 0u;
     return (htp_tensor_get_tile_size(type) + scratch + 127u) & ~127u;

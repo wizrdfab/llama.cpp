@@ -29,7 +29,11 @@ static bool __attribute__((noinline)) dma_proxy_reap_completed(dma_proxy_t p, bo
                 dmpoll();
             }
         }
+        const bool part = r->data[r->pop_idx].src == DMA_SRC_PART; // the last part completes the entry
         dma_ring_pop_nowait(r);
+        if (part) {
+            continue;
+        }
         id++;
         atomic_store_explicit(&p->idx_done, id, memory_order_release);
         wait_one = false;
@@ -59,7 +63,11 @@ static void dma_proxy_thread(void * arg) {
             }
             const struct dma_proxy_desc * d = &p->desc[p->idx_submit & p->idx_mask];
             const size_t nrows = (d->nrows != 0 && d->row_size != 0) ? d->nrows : 0;
-            dma_queue_push(p->th.dma_q, d->ddata, d->dst_stride, d->src_stride, d->row_size, nrows);
+            if (d->n_k_tiles) {
+                htp_mm_push_weight(p->th.dma_q, d->ddata, d->dst_stride, d->src_stride, nrows, d->weight_type, d->n_k_tiles);
+            } else {
+                dma_queue_push(p->th.dma_q, d->ddata, d->dst_stride, d->src_stride, d->row_size, nrows);
+            }
             p->idx_submit++;
             did_work = true;
         }
