@@ -7,6 +7,7 @@
 
 #include "dma-queue.h"
 #include "dma-pipeline.h"
+#include "dma-copy.h"
 #include "work-queue.h"
 #include "hvx-utils.h"
 #include "hex-utils.h"
@@ -239,6 +240,64 @@ static void set_rows_thread(const htp_thread_t * th, unsigned int nth, unsigned 
                     set_rows_next_task, set_rows_push_in, set_rows_pipe_compute, set_rows_push_out);
 }
 
+// Rows of one float, like the logits of a small draft vocabulary: two DMA transfers per row take much longer than
+// copying all of dst to VTCM and back, the rows are scattered there.
+static bool set_rows_scatter_supported(const struct htp_ops_context * octx) {
+    const struct htp_tensor * src0 = octx->src[0];
+    const struct htp_tensor * src1 = octx->src[1];
+    const struct htp_tensor * dst  = octx->dst;
+
+    const uint32_t nr = src0->ne[1];
+    const uint32_t n  = dst->ne[1];
+
+    return octx->ctx->mdev.count <= 1 && src0->type == HTP_TYPE_F32 && dst->type == HTP_TYPE_F32 &&
+        src0->ne[0] == 1 && src0->ne[2] * src0->ne[3] == 1 && src0->nb[1] == sizeof(float) &&
+        src1->ne[1] * src1->ne[2] * src1->ne[3] == 1 &&
+        dst->ne[2] * dst->ne[3] == 1 && dst->nb[1] == sizeof(float) &&
+        nr % 32 == 0 && nr >= 256 && n / 64 <= nr &&
+        hex_round_up(n * sizeof(float), 128) + nr * sizeof(float) <= octx->ctx->vtcm_size;
+}
+
+static void set_rows_scatter_thread(const htp_thread_t * th, unsigned int nth, unsigned int ith, void * data) {
+    (void) nth;
+    (void) ith;
+    const struct set_rows_context * srctx = (const struct set_rows_context *) data;
+    const struct htp_tensor * src0 = srctx->octx->src[0];
+    const struct htp_tensor * dst  = srctx->octx->dst;
+
+    const uint32_t nr        = src0->ne[1];
+    const uint32_t dst_bytes = dst->ne[1] * sizeof(float);
+
+    uint8_t *       vtcm_dst  = srctx->vtcm_base;
+    uint8_t *       vtcm_src0 = vtcm_dst + hex_round_up(dst_bytes, 128);
+    const uint8_t * idx       = (const uint8_t *) srctx->src1_data;
+
+    dma_cpy_sametype_reshape_contig(th->dma_q, (dma_addr_t) (uintptr_t) vtcm_dst,  dst->data,  dst_bytes);
+    dma_cpy_sametype_reshape_contig(th->dma_q, (dma_addr_t) (uintptr_t) vtcm_src0, src0->data, nr * sizeof(float));
+    dma_queue_flush(th->dma_q);
+
+    struct htp_thread_trace * tr = th->trace;
+    htp_trace_event_start(tr, HTP_TRACE_EVT_HVX_COMP, 0);
+    for (uint32_t i = 0; i < nr; i += 32) {
+        HVX_Vector v_idx;
+        if (srctx->is_i32) {
+            v_idx = hvx_vmemu(idx + i * sizeof(int32_t));
+        } else {
+            // the lower words of 32 int64_t
+            const HVX_Vector v0 = hvx_vmemu(idx + i * sizeof(int64_t));
+            const HVX_Vector v1 = hvx_vmemu(idx + i * sizeof(int64_t) + 128);
+            v_idx = Q6_V_lo_W(Q6_W_vdeal_VVR(v1, v0, -4));
+        }
+        // rows outside of dst are dropped
+        Q6_vscatter_RMVwV((size_t) vtcm_dst, dst_bytes - 1, Q6_Vw_vasl_VwR(v_idx, 2), *(const HVX_Vector *) (vtcm_src0 + i * sizeof(float)));
+    }
+    hvx_gather_sync(vtcm_dst);
+    htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_COMP, (uint16_t) (nr / 32));
+
+    dma_cpy_sametype_reshape_contig(th->dma_q, dst->data, (dma_addr_t) (uintptr_t) vtcm_dst, dst_bytes);
+    dma_queue_flush(th->dma_q);
+}
+
 int op_set_rows(struct htp_ops_context * octx) {
     const struct htp_set_rows_kernel_params * kparams = (const struct htp_set_rows_kernel_params *)octx->kernel_params;
     set_rows_preamble;
@@ -315,7 +374,11 @@ int op_set_rows(struct htp_ops_context * octx) {
          srctx.vtcm_layout.dst_bytes_per_hvx  * n_hvx,
          n_hvx);
 
-    work_queue_run(octx->ctx->hvx_queue, set_rows_thread, &srctx, n_hvx);
+    if (set_rows_scatter_supported(octx)) {
+        work_queue_run(octx->ctx->hvx_queue, set_rows_scatter_thread, &srctx, 1);
+    } else {
+        work_queue_run(octx->ctx->hvx_queue, set_rows_thread, &srctx, n_hvx);
+    }
 
     if (src1_buf != octx->ctx->ddr_spad_base) {
         free(src1_buf);
