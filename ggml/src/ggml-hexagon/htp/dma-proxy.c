@@ -30,9 +30,6 @@ static bool __attribute__((noinline)) dma_proxy_reap_completed(dma_proxy_t p, bo
             }
         }
         const bool part = r->data[r->pop_idx].src == DMA_SRC_PART; // the last part completes the entry
-        if (htp_thread_mode & 16) {
-            asm volatile("syncht" ::: "memory");
-        }
         dma_ring_pop_nowait(r);
         if (part) {
             continue;
@@ -153,7 +150,7 @@ dma_proxy_t dma_proxy_init(void * ptr, size_t capacity, uint32_t stack_size, dma
 
     htp_thread_init(&p->th, dma, trace);
 
-    int prio = qurt_thread_get_priority(qurt_thread_get_id()) + (htp_thread_mode == 1 || htp_thread_mode == 3 || htp_thread_mode == 5 ? 4 : 0);
+    int prio = qurt_thread_get_priority(qurt_thread_get_id());
     if (prio < 1) {
         prio = 1;
     }

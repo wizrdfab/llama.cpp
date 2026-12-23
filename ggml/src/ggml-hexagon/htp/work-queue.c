@@ -48,16 +48,14 @@ static void work_queue_thread(void * context) {
     FARF(HIGH, "work-queue: thread %u (tid %u) started", id, me->th.tid);
 
     unsigned int prev_seqn = 0;
-    bool         locked    = false;
 
     while (!atomic_load_explicit(&q->killed, memory_order_acquire)) {
         unsigned int seqn = atomic_load_explicit(&q->seqn, memory_order_acquire);
         if (seqn == prev_seqn) {
             if (atomic_load_explicit(&q->active, memory_order_relaxed)) {
-                hex_pause_hvx();
+                hex_pause();
             } else {
                 qurt_hvx_unlock();
-                locked = false;
                 qurt_futex_wait(&q->active, 0);
             }
             continue;
@@ -67,15 +65,9 @@ static void work_queue_thread(void * context) {
 
         unsigned int n = seqn & 0xffu;
         if (id < n) {
-            if ((htp_thread_mode & 4) && !locked) {
-                locked = qurt_hvx_lock(QURT_HVX_MODE_128B) == QURT_EOK;
-            }
             q->func(&me->th, n, id, q->data);
         }
 
-        if (htp_thread_mode & 32) {
-            asm volatile("syncht" ::: "memory");
-        }
         atomic_fetch_sub_explicit(&q->barrier, 1, memory_order_release);
     }
 
@@ -110,12 +102,9 @@ bool work_queue_run(work_queue_t q, work_queue_func_t func, void * data, unsigne
 
     // main thread runs job #0
     func(&q->context[0].th, n, 0, data);
-    if (htp_thread_mode & 32) {
-        asm volatile("syncht" ::: "memory");
-    }
 
     while (atomic_load_explicit(&q->barrier, memory_order_relaxed) > 0) {
-        hex_pause_hvx();
+        hex_pause();
     }
 
     atomic_thread_fence(memory_order_acquire);

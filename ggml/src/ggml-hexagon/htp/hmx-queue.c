@@ -145,7 +145,7 @@ hmx_queue_t hmx_queue_init(void * ptr, size_t capacity, uint32_t stack_size, uin
     htp_thread_init(&q->th, dma, trace);
 
     // Match caller thread priority (same pattern as work-queue.c).
-    int prio = qurt_thread_get_priority(qurt_thread_get_id()) + (htp_thread_mode == 3 ? 2 : 0);
+    int prio = qurt_thread_get_priority(qurt_thread_get_id());
     if (prio < 1) {
         prio = 1;
     }

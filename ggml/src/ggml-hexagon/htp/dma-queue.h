@@ -118,8 +118,6 @@ typedef struct {
 #define HTP_DMA_QUEUE_CAPACITY 1024u          // descriptors in the ring of a thread, see HTP_MM_COMPACT_K_MAX_COL_TILES
 #define DMA_FALLBACK_CAPACITY  16u            // descriptors in secondary fallback ring
 
-extern int htp_thread_mode;
-
 typedef struct dma_ring_s dma_ring;
 struct dma_ring_s {
     dma_descriptor_2d * desc;      // descriptor pointers
@@ -327,16 +325,7 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
         // FARF(ALWAYS, "dma-poll: idx %u dst %p src %p", r->pop_idx, ddata.dst, ddata.src);
         while (!desc->done) {
             dmpoll();
-#ifdef __HVX__
-            if (htp_thread_mode & 128) {
-                asm volatile(" v31 = vxor(v31, v31)\n" ::: "v31");
-            }
-#endif
         }
-    }
-
-    if (htp_thread_mode & 16) {
-        asm volatile("syncht" ::: "memory");
     }
 
     htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);

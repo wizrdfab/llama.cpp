@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
@@ -1693,22 +1692,10 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
     std::vector<std::mt19937> dflash2_rng;
     std::vector<int64_t>      dflash2_seed;
 
-    // LLAMA_SPEC_DRAFT_FAST=N: the target verifies up to N drafted tokens as fast as one, more of them take
-    // LLAMA_SPEC_DRAFT_COST (0.35) of a round longer. Draft more than N only if they are worth it. The decision reads the
-    // distributions up to position N + 1 before that token is drawn, so rejection sampling stays exact.
-    int32_t n_fast    = 0;
-    float   long_cost = 0.35f;
-
     common_speculative_impl_draft_dflash2(const common_params_speculative & params, uint32_t n_seq)
         : common_speculative_impl_draft_dflash(params, n_seq, COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2)
     {
         selector_top_k = llama_model_dflash_selector_top_k(llama_get_model(this->params.ctx_dft));
-        if (const char * env = std::getenv("LLAMA_SPEC_DRAFT_FAST")) {
-            n_fast = std::max(0, std::atoi(env));
-        }
-        if (const char * env = std::getenv("LLAMA_SPEC_DRAFT_COST")) {
-            long_cost = (float) std::atof(env);
-        }
         dflash2_rng.resize(n_seq);
         dflash2_seed.assign(n_seq, -1);
 
@@ -1799,11 +1786,6 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
             std::vector<float>   probs;
             std::vector<int32_t> sorted_idx;
 
-            // chance that all tokens so far are accepted (the drafter's own confidence), expected tokens of the round
-            const bool adaptive = n_fast > 0 && n_block_tokens > n_fast + 1;
-            float      p_all    = 1.0f;
-            float      n_expect = 1.0f;
-
             int32_t predecessor = 0;
             for (int32_t i = 1; i < n_block_tokens; ++i) {
                 const float * row = lattice + (size_t) (beg + i) * n_embd_dec;
@@ -1812,7 +1794,7 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
 
                 predecessor = (int32_t) std::distance(scores,
                         std::max_element(scores, scores + top_k));
-                if (params.p_min > 0.0f || sample || (adaptive && i <= n_fast + 1)) {
+                if (params.p_min > 0.0f || sample) {
                     // softmax(scores / temp) at the argmax, i.e. 1 / sum(exp((s_k - s_max) / temp))
                     probs.resize(top_k);
                     float sum = 0.0f;
@@ -1822,20 +1804,6 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
                     }
                     if (1.0f / sum < params.p_min) {
                         break;
-                    }
-                    if (adaptive && i <= n_fast + 1) {
-                        p_all /= sum;
-                        if (i == n_fast + 1) {
-                            const float p_mean = std::pow(p_all, 1.0f / i);
-                            float n_extra = 0.0f;
-                            for (int32_t j = i; j < n_block_tokens; ++j) {
-                                n_extra = n_extra * p_mean + 1.0f;
-                            }
-                            if (p_all * n_extra < long_cost * n_expect) {
-                                break;
-                            }
-                        }
-                        n_expect += p_all;
                     }
                     for (int32_t k = 0; k < top_k; ++k) {
                         probs[k] /= sum;

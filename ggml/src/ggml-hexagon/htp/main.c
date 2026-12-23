@@ -24,7 +24,6 @@
 #define GGML_COMMON_DECL_C
 #include "ggml-common.h"
 #include "hex-bitmap.h"
-#include <qurt_hvx.h>
 #include "htp-ctx.h"
 #include "htp-ops.h"
 #include "htp-vtcm.h"
@@ -584,16 +583,12 @@ static void htp_power_release(struct htp_context * ctx) {
     }
 }
 
-int htp_thread_mode = 0;
-
 AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
     struct htp_handle * h = (struct htp_handle *) handle;
     if (!h) {
         return AEE_EBADPARM;
     }
 
-    htp_thread_mode = (int) (power_mode >> 8);
-    power_mode &= 0xff;
     if (power_mode >= HTP_POWER_MODE_COUNT) {
         FARF(ERROR, "invalid power-mode %u, falling back to burst", (unsigned) power_mode);
         power_mode = HTP_POWER_MODE_BURST;
@@ -614,7 +609,7 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
     // Cache the original FastRPC thread priority, then calculate compute priority
     int fastrpc_tid  = qurt_thread_get_id();
     int fastrpc_prio = qurt_thread_get_priority(fastrpc_tid);
-    int main_prio    = fastrpc_prio - ((htp_thread_mode & 256) ? 90 : 10);
+    int main_prio    = fastrpc_prio - 10;
     if (main_prio < 1) main_prio = 1;
 
     dspqueue_t dsp_queue = NULL;
@@ -1457,9 +1452,6 @@ static void process_opbatch(struct htp_context * ctx, const struct htp_opbatch_r
 
     mdev_group_init(ctx, req);
 
-    if (htp_thread_mode & 4) {
-        qurt_hvx_lock(QURT_HVX_MODE_128B);
-    }
     work_queue_wakeup(ctx->hvx_queue);
     if (ctx->hmx_queue) {
         hmx_queue_wakeup(ctx->hmx_queue);
@@ -1502,9 +1494,6 @@ static void process_opbatch(struct htp_context * ctx, const struct htp_opbatch_r
     htp_trace_event_stop(&ctx->trace[0], HTP_TRACE_EVT_L2FLUSH, 0);
 
     htp_mdev_group_barrier(octx);
-    if (htp_thread_mode & 4) {
-        qurt_hvx_unlock();
-    }
 
     profile_stop(HTP_PROF_BASIC, &batch_prof);
 

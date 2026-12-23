@@ -111,7 +111,7 @@ static inline dma_data dma_proxy_pop(dma_proxy_t p) {
     }
 
     while ((int32_t) (atomic_load_explicit(&p->idx_done, memory_order_relaxed) - ip) <= 0) {
-        hex_pause_hvx();
+        hex_pause();
     }
     atomic_thread_fence(memory_order_acquire);
 
