@@ -75,8 +75,25 @@ static inline void hex_l2flush(void * addr, size_t size) {
     asm volatile(" syncht\n" : : : "memory");
 }
 
+extern int htp_thread_mode;
+
 static inline void hex_pause() {
-    asm volatile(" pause(#255)\n");
+    if (htp_thread_mode & 64) {
+        asm volatile(" nop\n");
+    } else {
+        asm volatile(" pause(#255)\n");
+    }
+}
+
+// Wait of a thread that computes with HVX: keep its vector unit busy (experiment)
+static inline void hex_pause_hvx() {
+#ifdef __HVX__
+    if (htp_thread_mode & 128) {
+        asm volatile(" v31 = vxor(v31, v31)\n" ::: "v31");
+        return;
+    }
+#endif
+    hex_pause();
 }
 
 #endif /* HEX_UTILS_H */

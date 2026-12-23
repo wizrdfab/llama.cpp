@@ -54,7 +54,7 @@ static void work_queue_thread(void * context) {
         unsigned int seqn = atomic_load_explicit(&q->seqn, memory_order_acquire);
         if (seqn == prev_seqn) {
             if (atomic_load_explicit(&q->active, memory_order_relaxed)) {
-                hex_pause();
+                hex_pause_hvx();
             } else {
                 qurt_hvx_unlock();
                 locked = false;
@@ -115,7 +115,7 @@ bool work_queue_run(work_queue_t q, work_queue_func_t func, void * data, unsigne
     }
 
     while (atomic_load_explicit(&q->barrier, memory_order_relaxed) > 0) {
-        hex_pause();
+        hex_pause_hvx();
     }
 
     atomic_thread_fence(memory_order_acquire);

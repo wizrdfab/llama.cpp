@@ -327,6 +327,11 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
         // FARF(ALWAYS, "dma-poll: idx %u dst %p src %p", r->pop_idx, ddata.dst, ddata.src);
         while (!desc->done) {
             dmpoll();
+#ifdef __HVX__
+            if (htp_thread_mode & 128) {
+                asm volatile(" v31 = vxor(v31, v31)\n" ::: "v31");
+            }
+#endif
         }
     }
 

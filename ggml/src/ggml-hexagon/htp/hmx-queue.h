@@ -117,7 +117,7 @@ static inline struct hmx_queue_desc hmx_queue_pop_one(hmx_queue_t q) {
     // Wait for consumer to finish slot ip
     while ((int32_t) (atomic_load_explicit(&q->idx_read, memory_order_relaxed) - ip) <= 0) {
         FARF(HIGH, "hmx-queue-pop: waiting for HMX queue : %u\n", ip);
-        hex_pause();
+        hex_pause_hvx();
     }
     atomic_thread_fence(memory_order_acquire);
 
