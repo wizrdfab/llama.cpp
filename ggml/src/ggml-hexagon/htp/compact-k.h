@@ -57,11 +57,10 @@ static inline bool htp_mm_push_weight(dma_queue * q, dma_data d, uint32_t aligne
 #ifdef __HVX_ARCH__
 #include "hvx-base.h"
 
-// fp16 products of small integers and v_dm with exactly the bits of GGML_FP32_TO_FP16((float) x * dm): the IEEE conversion
-// rounds to nearest even, the one from qf32 does not always
+// fp16 pairs [x_lo * d, x_hi * m]. Rounded to nearest like GGML_FP32_TO_FP16, but products exactly between two fp16 values can go
+// to the other one, which is just as far away.
 static inline HVX_Vector compact_k_mul(HVX_Vector v_x, HVX_Vector v_dm) {
-    const HVX_VectorPair v_p = Q6_Wsf_vmpy_VhfVhf(Q6_Vhf_equals_Vh(v_x), v_dm);
-    return Q6_Vhf_vcvt_VsfVsf(Q6_V_hi_W(v_p), Q6_V_lo_W(v_p));
+    return Q6_Vhf_equals_Wqf32(Q6_Wqf32_vmpy_VhfVhf(Q6_Vhf_equals_Vh(v_x), v_dm));
 }
 
 // Super-blocks [sb, sb_end) of a tile-row in VTCM: bytes as fetched by htp_mm_push_weight() -> [scale, offset] pairs of each tile
